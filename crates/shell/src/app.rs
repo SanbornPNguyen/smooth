@@ -1783,14 +1783,26 @@ impl App {
                 self.dirty |= topic::VIEW;
             }
             Msg::BlipSnapshot(result) => {
-                let f = &mut st.feed;
+                let visible = self.shows(|i| i == Island::Blip);
+                let f = &mut self.st.feed;
                 f.busy = false;
                 let mut delay = 120;
                 match result {
                     Ok((id, rows)) => {
+                        if rows.iter().all(|r| !r.active()) {
+                            delay = 0;
+                        }
                         f.last = id;
                         f.error = None;
+                        let dismiss = f.incoming_windows(&rows, visible);
                         f.merge(rows, Instant::now());
+                        if !dismiss.is_empty() {
+                            util::thread("blip windows", move || {
+                                for id in dismiss {
+                                    let _ = os::blip::dismiss(id);
+                                }
+                            });
+                        }
                         self.later(Tick::BlipFrame, 0);
                     }
                     Err(e) if matches!(e.kind(), std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock) && f.last != 0 => {

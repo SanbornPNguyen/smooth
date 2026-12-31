@@ -870,7 +870,10 @@ mod tests {
         use smooth_platform::blip::{Control, Row, Status};
         let easel = Easel::new();
         let (ctx, mut st) = (screen(1080.), state());
-        st.feed.merge(vec![Row { id: "one".into(), title: "A".into(), name: "Device".into(), incoming: true, invite: true, status: Status::Waiting, rate: 0 }], std::time::Instant::now());
+        st.feed.merge(
+            vec![Row { id: "one".into(), title: "A".into(), name: "Device".into(), dismissed: false, incoming: true, invite: true, status: Status::Waiting, rate: 0 }],
+            std::time::Instant::now(),
+        );
         let out = easel.draw(&st, ctx, blip_size(&st), blip_panel);
         let actions = out
             .spots

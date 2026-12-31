@@ -72,6 +72,8 @@ struct Stats {
 }
 #[derive(Clone, PartialEq, Message)]
 struct Transfer {
+    #[prost(bool, tag = "1000")]
+    dismissed: bool,
     #[prost(message, optional, tag = "200")]
     peer: Option<Peer>,
     #[prost(int32, tag = "700")]
@@ -259,6 +261,7 @@ pub struct Row {
     pub name: String,
     pub title: String,
     pub incoming: bool,
+    pub dismissed: bool,
     pub invite: bool,
     pub status: Status,
     pub rate: u64,
@@ -299,6 +302,7 @@ fn rows(s: &State) -> Vec<Row> {
                 title,
                 name: d.name.clone(),
                 incoming,
+                dismissed: t.dismissed,
                 invite: incoming && matches!(t.status, 2 | 3),
                 status: t.status(),
                 rate: t.stats.as_ref().map_or(0, |v| (v.kbps * 125.) as u64),
@@ -309,6 +313,10 @@ fn rows(s: &State) -> Vec<Row> {
 pub fn snapshot(last: u64) -> Result<(u64, Vec<Row>)> {
     let (id, s) = read(last)?;
     Ok((id, rows(&s)))
+}
+/// Dismiss just this transfer's window. This does not answer the invitation.
+pub fn dismiss(id: String) -> Result<()> {
+    dispatch("Dismiss", Action { id, peer: None })
 }
 pub fn control(id: String, c: Control) -> Result<()> {
     apply(&state()?, id, c, dispatch)

@@ -60,8 +60,29 @@ pub struct Feed {
     pub busy: bool,
     pub error: Option<&'static str>,
     pub pending: Vec<String>,
+    incoming: Option<std::collections::HashMap<String, (bool, bool)>>,
 }
 impl Feed {
+    // A small file can finish between snapshots. The first snapshot also contains the entire history.
+    pub fn incoming_windows(&mut self, rows: &[Row], visible: bool) -> Vec<String> {
+        let mut dismiss = Vec::new();
+        let mut current = std::collections::HashMap::new();
+        for row in rows.iter().filter(|r| r.incoming) {
+            let previous = self.incoming.as_ref().and_then(|m| m.get(&row.id));
+            let fresh = self.incoming.is_some() && previous.is_none();
+            if fresh && !row.active() && !self.rows.iter().any(|t| t.row.id == row.id) {
+                self.pending.push(row.id.clone());
+            }
+            let phase = (row.active(), row.dismissed);
+            let finished = previous.is_some_and(|(active, _)| *active) && !row.active();
+            if visible && !row.dismissed && (row.active() || fresh || finished) && previous != Some(&phase) {
+                dismiss.push(row.id.clone());
+            }
+            current.insert(row.id.clone(), phase);
+        }
+        self.incoming = Some(current);
+        dismiss
+    }
     pub fn merge(&mut self, rows: Vec<Row>, now: Instant) {
         for t in &mut self.rows {
             if t.row.active() && !rows.iter().any(|r| r.id == t.row.id) {
@@ -141,7 +162,36 @@ pub fn run(files: Vec<String>, id: u64, link: crate::jobs::Link, rx: std::sync::
 mod tests {
     use super::*;
     fn row(id: &str, status: Status) -> Row {
-        Row { id: id.into(), name: "Phone".into(), title: "Test".into(), incoming: false, invite: false, status, rate: 100 }
+        Row { id: id.into(), name: "Phone".into(), title: "Test".into(), dismissed: false, incoming: false, invite: false, status, rate: 100 }
+    }
+    #[test]
+    fn incoming_windows_skip_history_and_preserve_invites() {
+        let mut feed = Feed::default();
+        let mut incoming = row("phone", Status::Waiting);
+        incoming.incoming = true;
+        incoming.invite = true;
+        let mut old = row("history", Status::Sent);
+        old.incoming = true;
+        let outgoing = row("other", Status::Waiting);
+        let list = [old, outgoing, incoming];
+        assert_eq!(feed.incoming_windows(&list, true), ["phone"]);
+        assert!(feed.incoming_windows(&list, true).is_empty());
+        assert!(list[2].allows(Control::Accept) && list[2].allows(Control::Decline));
+        let mut hidden = list.clone();
+        hidden[2].dismissed = true;
+        assert!(feed.incoming_windows(&hidden, true).is_empty());
+        assert!(Feed::default().incoming_windows(&list, false).is_empty());
+    }
+    #[test]
+    fn fast_incoming_completion_is_shown_once() {
+        let mut feed = Feed::default();
+        feed.incoming_windows(&[], true);
+        let mut done = row("tiny", Status::Sent);
+        done.incoming = true;
+        assert_eq!(feed.incoming_windows(std::slice::from_ref(&done), true), ["tiny"]);
+        feed.merge(vec![done.clone()], Instant::now());
+        assert_eq!(feed.rows[0].label(), "Received");
+        assert!(feed.incoming_windows(&[done], true).is_empty());
     }
     #[test]
     fn independent_transfers_expire_without_replaying_history() {

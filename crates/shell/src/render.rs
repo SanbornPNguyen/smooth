@@ -209,7 +209,7 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             use smooth_platform::blip::{Row, Status};
             let rows = [("Photo.jpg", true, Status::Waiting), ("Project.zip", false, Status::Sending(40000000, 100000000)), ("Documents", false, Status::Paused)]
                 .into_iter()
-                .map(|(title, invite, status)| Row { id: title.into(), title: title.into(), incoming: invite, invite, name: "iPhone".into(), status, rate: 2000000 })
+                .map(|(title, invite, status)| Row { id: title.into(), title: title.into(), dismissed: false, incoming: invite, invite, name: "iPhone".into(), status, rate: 2000000 })
                 .collect();
             let now = std::time::Instant::now();
             st.feed.merge(rows, now);

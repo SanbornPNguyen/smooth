@@ -263,6 +263,10 @@ depend on the rate reported by Blip. The worker checks the account, device and i
 or declining. Closing the panel leaves the transfer running. Stop requests
 cancellation. Smooth never retries a send after a timeout or reports delivery based on the number of bytes alone.
 
+When the Blip island is visible, Smooth requests dismissal of incoming transfer windows for the user's other devices.
+This is separate from accepting or declining an invitation. The first snapshot establishes history so old windows are
+left alone. A transfer that starts and finishes between snapshots still gets a completion indicator.
+
 A download is complete when a browser gives the file its real name, after one such as `.crdownload` or `.part`. While the switch for it is on, a
 thread sleeps until a name in that folder changes (`platform/downloads.rs`); it never looks by itself. A click opens the file, but one that would
 start something is only shown in its folder.
