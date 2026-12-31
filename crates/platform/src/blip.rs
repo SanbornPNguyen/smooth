@@ -1,4 +1,4 @@
-use crate::util::{foreground, text};
+use crate::util::text;
 use smooth_core::blip::{send_command, FAMILY};
 use windows::core::*;
 use windows::Win32::Foundation::*;
@@ -9,12 +9,12 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 const FIRST: u32 = 1;
 const LAST: u32 = 0x7FFF;
 
-/// Let Blip ask who gets the files. If its entry opens a list of devices, that list is shown at this point of the desktop.
+/// Let Blip ask who gets the files. If its entry opens a list of devices, Smooth chooses from it while the command objects remain alive.
 /// It is no error if nobody is chosen.
 ///
 /// This loads whatever other programs have added to the menu of a file. So it belongs in a process of its own, which ends
 /// right after and takes all of that with it.
-pub fn choose(files: &[String], at: (i32, i32)) -> Result<()> {
+pub fn choose(files: &[String], at: (i32, i32), select: impl FnOnce(&[String]) -> Result<Option<usize>>) -> Result<()> {
     unsafe {
         OleInitialize(None)?;
         let selection = items(files)?;
@@ -25,7 +25,7 @@ pub fn choose(files: &[String], at: (i32, i32)) -> Result<()> {
                 return Err(E_FAIL.into());
             }
             let command = if command.GetFlags()? & ECF_HASSUBCOMMANDS.0 as u32 != 0 {
-                let Some(choice) = pick(&command, &selection, owner, at)? else { return Ok(()) };
+                let Some(choice) = pick(&command, &selection, select)? else { return Ok(()) };
                 choice
             } else {
                 command
@@ -37,7 +37,7 @@ pub fn choose(files: &[String], at: (i32, i32)) -> Result<()> {
         let all = CreatePopupMenu()?;
         menu.QueryContextMenu(all, 0, FIRST, LAST, CMF_NORMAL | CMF_SYNCCASCADEMENU).ok()?;
         let entry = single_blip_entry(all).ok_or(Error::new(E_FAIL, "Blip has no entry in the menu of these files"))?;
-        foreground(owner);
+
         let mut id = entry.id;
         if !entry.submenu.is_invalid() {
             // Some fill it only when it is about to open.
@@ -47,10 +47,24 @@ pub fn choose(files: &[String], at: (i32, i32)) -> Result<()> {
             if GetMenuItemCount(Some(entry.submenu)) < 1 {
                 return Err(Error::new(E_FAIL, "Blip lists no devices"));
             }
-            id = TrackPopupMenuEx(entry.submenu, (TPM_RETURNCMD | TPM_RIGHTBUTTON).0, at.0, at.1, owner, None).0 as u32;
-            if id == 0 {
-                return Ok(());
+            let mut names = Vec::new();
+            let mut ids = Vec::new();
+            for i in 0..GetMenuItemCount(Some(entry.submenu)) as u32 {
+                let item = GetMenuItemID(entry.submenu, i as i32);
+                let mut buf = [0u16; 260];
+                if (FIRST..=LAST).contains(&item)
+                    && GetMenuState(entry.submenu, i, MF_BYPOSITION) & (MF_DISABLED.0 | MF_GRAYED.0) == 0
+                    && GetMenuStringW(entry.submenu, i, Some(&mut buf), MF_BYPOSITION) > 0
+                {
+                    names.push(text(&buf).replace('&', ""));
+                    ids.push(item);
+                }
             }
+            if names.is_empty() {
+                return Err(E_FAIL.into());
+            }
+            let Some(i) = select(&names)? else { return Ok(()) };
+            id = *ids.get(i).ok_or(E_INVALIDARG)?;
         }
         if !(FIRST..=LAST).contains(&id) {
             return Err(E_UNEXPECTED.into());
@@ -68,10 +82,10 @@ pub fn choose(files: &[String], at: (i32, i32)) -> Result<()> {
     }
 }
 
-fn pick(command: &IExplorerCommand, files: &IShellItemArray, owner: HWND, at: (i32, i32)) -> Result<Option<IExplorerCommand>> {
+fn pick(command: &IExplorerCommand, files: &IShellItemArray, select: impl FnOnce(&[String]) -> Result<Option<usize>>) -> Result<Option<IExplorerCommand>> {
     unsafe {
         let list = command.EnumSubCommands()?;
-        let menu = CreatePopupMenu()?;
+        let mut names = Vec::new();
         let mut choices = Vec::new();
         loop {
             let mut next = [None];
@@ -82,14 +96,12 @@ fn pick(command: &IExplorerCommand, files: &IShellItemArray, owner: HWND, at: (i
             }
             let label = crate::util::take(choice.GetTitle(files)?);
             choices.push(choice);
-            AppendMenuW(menu, MF_STRING, choices.len(), &HSTRING::from(label))?;
+            names.push(label);
         }
         if choices.is_empty() {
             return Err(E_FAIL.into());
         }
-        foreground(owner);
-        let id = TrackPopupMenuEx(menu, (TPM_RETURNCMD | TPM_RIGHTBUTTON).0, at.0, at.1, owner, None).0 as usize;
-        Ok(id.checked_sub(1).and_then(|i| choices.get(i).cloned()))
+        Ok(select(&names)?.and_then(|i| choices.get(i).cloned()))
     }
 }
 
@@ -136,7 +148,7 @@ fn packaged_command() -> Option<IExplorerCommand> {
 
 fn explorer_class(xml: &str) -> Option<GUID> {
     let doc = windows::Data::Xml::Dom::XmlDocument::new().ok()?;
-    doc.LoadXml(&HSTRING::from(xml)).ok()?;
+    doc.LoadXml(&HSTRING::from(xml.trim_start_matches('\u{feff}'))).ok()?;
     let verbs = doc.SelectNodes(h!("//*[@Category='windows.fileExplorerContextMenus']//*[local-name()='Verb']/@Clsid")).ok()?;
     let mut found = None;
     for i in 0..verbs.Length().ok()? {
@@ -159,6 +171,7 @@ mod tests {
         let one = "01234567-89ab-cdef-0123-456789abcdef";
         let manifest = |other: &str| format!(r#"<Extension xmlns:d="urn:test" Category="windows.fileExplorerContextMenus"><d:Verb Clsid="{one}"/><d:Verb Clsid="{other}"/></Extension>"#);
         assert_eq!(explorer_class(&manifest(one)), crate::apps::class(one));
+        assert_eq!(explorer_class(&format!("\u{feff}{}", manifest(one))), crate::apps::class(one));
         assert!(explorer_class(&manifest("01234567-89ab-cdef-0123-456789abcdee")).is_none());
         assert!(explorer_class("<Package/>").is_none());
     }

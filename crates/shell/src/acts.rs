@@ -143,6 +143,19 @@ impl App {
                     self.open(w, Some(at.monitor), from)
                 }
             }
+            Act::BlipChoose(i) => {
+                if let Some(p) = self.st.blip_picker.take() {
+                    self.expect();
+                    self.close(false);
+                    let _ = p.reply.send(i);
+                }
+            }
+            Act::BlipPage(page) => {
+                if let Some(p) = &mut self.st.blip_picker {
+                    p.page = page;
+                    self.dirty |= topic::VIEW;
+                }
+            }
             Act::Close => self.close(true),
             // The menu has the keyboard at the moment.
             Act::Keyboard(id) => self.type_with(if self.before != 0 { self.before } else { wins::foreground() }, id),

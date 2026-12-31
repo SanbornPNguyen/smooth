@@ -1738,6 +1738,22 @@ impl App {
                 self.unanswered = None;
                 self.show(&id);
             }
+            Msg::BlipChoices(id, names) => {
+                if id == self.st.blip_id {
+                    if let Some(p) = &mut self.st.blip_picker {
+                        p.names = names;
+                        self.dirty |= topic::VIEW;
+                    }
+                }
+            }
+            Msg::BlipDone(id, ok) => {
+                if id == self.st.blip_id && self.st.blip_picker.is_some() {
+                    self.close(false);
+                }
+                if !ok && id == self.st.blip_id {
+                    self.say(tr("That did not work"), "Blip");
+                }
+            }
             Msg::NotOpened(name) => self.say(tr("That did not work"), &name),
             Msg::Dropped(all, after) => self.pin_dropped(&all, after.as_deref()),
             Msg::Icon(k, p) => {
@@ -2671,6 +2687,7 @@ impl App {
 
     /// Open a panel. `from`: what it belongs to; found out when not given.
     pub fn open(&mut self, what: What, monitor: Option<isize>, from: Option<Rect>) {
+        self.st.blip_picker = None;
         if matches!(self.grab, crate::input::Grab::Start { .. }) {
             win::capture(None);
             self.let_go();
@@ -2849,6 +2866,7 @@ impl App {
     }
     /// Close what is open. `back`: return the keyboard to whoever had it.
     pub fn close(&mut self, back: bool) {
+        self.st.blip_picker = None;
         self.end_peek();
         if matches!(self.grab, crate::input::Grab::Start { .. }) {
             win::capture(None);

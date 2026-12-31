@@ -105,6 +105,9 @@ pub fn crowded_out(st: &State, ctx: Ctx) -> bool {
 }
 
 pub fn size(st: &State, ctx: Ctx) -> (f32, f32) {
+    if let Some(p) = &st.blip_picker {
+        return (356., 94. + 52. * p.names.len().clamp(1, 5) as f32);
+    }
     (W, parts(st, ctx).height(st, weeks(st)).min(ctx.h - 24.0))
 }
 
@@ -163,6 +166,37 @@ fn blip_drop_target(ui: &mut Ui, r: Rect) {
 }
 
 pub fn draw(ui: &mut Ui) {
+    if let Some(p) = &ui.st.blip_picker {
+        let mut a = ui.p.area().inset(PAD, PAD);
+        let mut h = a.cut_top(48.);
+        ui.icon_button(h.cut_right(32.).center(32., 32.), g::CLOSE, tr("Dismiss"), Act::Close);
+        if p.names.len() > 5 {
+            let next = (p.page + 1) % p.names.len().div_ceil(5);
+            ui.icon_button(h.cut_right(32.).center(32., 32.), g::RIGHT, tr("Show everything"), Act::BlipPage(next));
+        }
+        let badge = h.cut_left(44.).center(40., 40.);
+        ui.chosen(badge, 13., 0.18);
+        ui.p.icon(g::PHONE, badge, 19., ui.c.accent);
+        h.cut_left(10.);
+        ui.text("Blip", h.cut_top(25.), 18., 600, ui.c.text);
+        ui.text(&p.title, h, 12.5, 400, ui.c.dim);
+        a.cut_top(10.);
+        if p.names.is_empty() {
+            ui.text("…", a, 16., 600, ui.c.dim);
+        }
+        for (i, name) in p.names.iter().enumerate().skip(p.page * 5).take(5) {
+            let mut r = a.cut_top(52.).inset(0., 3.);
+            let icon = if name.ends_with("...") || name.ends_with('…') { g::PERSON } else { g::PHONE };
+            ui.chosen(r, 13., 0.09);
+            ui.spot(r, name, 13., Act::BlipChoose(i));
+            r = r.inset(14., 0.);
+            ui.p.icon(icon, r.cut_left(24.), 16., ui.c.accent);
+            r.cut_left(10.);
+            ui.p.icon(g::RIGHT, r.cut_right(20.), 12., ui.c.dim);
+            ui.text(name, r, 14., 600, ui.c.text);
+        }
+        return;
+    }
     let st = ui.st;
     let parts = parts(st, ui.ctx);
     let mut a = ui.p.area().inset(PAD, PAD);
@@ -768,6 +802,16 @@ mod tests {
         assert_eq!((targets(&st), size(&st, ctx)), (1, before));
         (st.cfg.home.stash, st.cfg.home.todo, st.cfg.home.notifications, st.month) = (false, false, false, true);
         assert_eq!(targets(&st), 1);
+    }
+    #[test]
+    fn blip_choices_keep_their_command_indices_across_pages() {
+        let easel = Easel::new();
+        let (ctx, mut st) = (screen(1080.0), state());
+        st.blip_picker = Some(crate::blip::Picker { title: "Notes.txt".into(), names: (0..7).map(|i| format!("Device {i}")).collect(), page: 1, reply: std::sync::mpsc::channel().0 });
+        let out = easel.draw(&st, ctx, size(&st, ctx), draw);
+        assert!(out.spots.iter().any(|s| matches!(s.act, Act::Close)));
+        assert!(out.spots.iter().any(|s| matches!(s.act, Act::BlipPage(0))));
+        assert_eq!(out.spots.iter().filter_map(|s| if let Act::BlipChoose(i) = s.act { Some(i) } else { None }).collect::<Vec<_>>(), [5, 6]);
     }
     #[test]
     fn older_ones_of_a_sender_wait_behind_the_newest() {

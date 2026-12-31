@@ -253,7 +253,9 @@ only the last version is worth keeping, so it replaces the one before.
 During a file drag, the Home header offers *Open with Blip* if Smooth found Blip in the app list. The stash stays in place.
 A drop on the header starts a short-lived copy of Smooth with the selection on standard input. Explorer extensions run there
 so a crash in one cannot close the bar. The helper looks for a single Explorer command class in Blip's Store manifest.
-If that class is unavailable, it looks for one enabled Blip send command in the classic menu. A submenu requires a choice.
+If that class is unavailable, it looks for one enabled Blip send command in the classic menu. The helper sends the labels of enabled
+destinations to Home and waits for the index chosen there. Closing Home drops the reply channel and ends the helper
+without invoking a destination. A later drop has its own channel and ignores replies from the earlier one.
 Smooth never retries an invocation or chooses a recipient.
 
 A download is complete when a browser gives the file its real name, after one such as `.crdownload` or `.part`. While the switch for it is on, a

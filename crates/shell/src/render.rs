@@ -205,6 +205,10 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
                 What::Home
             }
         }
+        "blip-picker" => {
+            st.blip_picker = Some(crate::blip::Picker { title: "Sample file.txt".into(), names: vec!["iPhone".into(), "Choose a recipient...".into()], page: 0, reply: std::sync::mpsc::channel().0 });
+            What::Home
+        }
         "home-blip" => {
             st.blip_offered = true;
             What::Home

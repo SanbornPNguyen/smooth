@@ -2271,13 +2271,19 @@ impl App {
         });
     }
     fn blip(&mut self, files: Vec<String>, at: (i32, i32)) {
-        self.expect();
-        self.close(false);
+        self.open(What::Home, None, None);
+        let (reply, rx) = std::sync::mpsc::channel();
+        self.st.blip_id += 1;
+        let id = self.st.blip_id;
+        let title = files.iter().filter_map(|s| std::path::Path::new(s).file_name()?.to_str()).take(3).collect::<Vec<_>>().join(", ");
+        self.st.blip_picker = Some(crate::blip::Picker { title, names: vec![], page: 0, reply });
         let link = self.link.clone();
         util::thread("blip", move || {
-            if !crate::blip::send(&files, at) {
-                link.send(Msg::NotOpened(blip::NAME.into()));
-            }
+            let ok = crate::blip::send(&files, at, |names| {
+                link.send(Msg::BlipChoices(id, names));
+                rx.recv().ok()
+            });
+            link.send(Msg::BlipDone(id, ok));
         });
     }
     pub fn dropped(&mut self, h: isize, load: Load, at: (i32, i32), files: Vec<String>, pictures: Vec<Vec<u8>>, text: Option<String>) {
