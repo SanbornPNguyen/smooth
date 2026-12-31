@@ -7,8 +7,8 @@ those who use Smooth: what they will notice, in plain words.
 
 ### New
 
-- With Blip installed, files dragged onto the pill can be dropped on *Open with Blip*. It then asks which device gets them. Dropped
-  anywhere else there, they go to the stash as before.
+- Add Blip to the bar to send files to another of your devices. Drop them on Blip, choose a device and follow the transfer
+  in the same place. Keep Blip running and signed in.
 
 ## 0.7.1
 

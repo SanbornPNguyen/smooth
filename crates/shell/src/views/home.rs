@@ -105,9 +105,6 @@ pub fn crowded_out(st: &State, ctx: Ctx) -> bool {
 }
 
 pub fn size(st: &State, ctx: Ctx) -> (f32, f32) {
-    if let Some(p) = &st.blip_picker {
-        return (356., 94. + 52. * p.names.len().clamp(1, 5) as f32);
-    }
     (W, parts(st, ctx).height(st, weeks(st)).min(ctx.h - 24.0))
 }
 
@@ -165,7 +162,7 @@ fn blip_drop_target(ui: &mut Ui, r: Rect) {
     ui.spot(r, &text, 14.0, Act::BlipDrop);
 }
 
-pub fn draw(ui: &mut Ui) {
+pub fn blip_panel(ui: &mut Ui) {
     if let Some(p) = &ui.st.blip_picker {
         let mut a = ui.p.area().inset(PAD, PAD);
         let mut h = a.cut_top(48.);
@@ -182,27 +179,55 @@ pub fn draw(ui: &mut Ui) {
         ui.text(&p.title, h, 12.5, 400, ui.c.dim);
         a.cut_top(10.);
         if p.names.is_empty() {
-            ui.text("…", a, 16., 600, ui.c.dim);
+            ui.text(if p.loading { "…" } else { "Open Blip and check your devices" }, a, 14., 400, ui.c.dim);
         }
         for (i, name) in p.names.iter().enumerate().skip(p.page * 5).take(5) {
             let mut r = a.cut_top(52.).inset(0., 3.);
-            let icon = if name.ends_with("...") || name.ends_with('…') { g::PERSON } else { g::PHONE };
+
             ui.chosen(r, 13., 0.09);
             ui.spot(r, name, 13., Act::BlipChoose(i));
             r = r.inset(14., 0.);
-            ui.p.icon(icon, r.cut_left(24.), 16., ui.c.accent);
+            ui.p.icon(g::PHONE, r.cut_left(24.), 16., ui.c.accent);
             r.cut_left(10.);
             ui.p.icon(g::RIGHT, r.cut_right(20.), 12., ui.c.dim);
             ui.text(name, r, 14., 600, ui.c.text);
         }
-        return;
+    } else {
+        let mut a = ui.p.area().inset(PAD, PAD);
+        let mut h = a.cut_top(34.);
+        ui.icon_button(h.cut_right(32.), g::CLOSE, tr("Dismiss"), Act::Close);
+        ui.p.icon(g::PHONE, h.cut_left(30.), 18., ui.c.accent);
+        h.cut_left(6.);
+        ui.text("Blip", h, 18., 600, ui.c.text);
+        a.cut_top(12.);
+        if let Some(t) = &ui.st.blip_transfer {
+            ui.text(&t.title, a.cut_top(24.), 14., 600, ui.c.text);
+            let mut r = a.cut_top(40.);
+            let b = r.cut_right(36.);
+            ui.icon_button(b, if t.active() { g::STOP } else { g::CHECK }, if t.active() { "Cancel transfer" } else { tr("Dismiss") }, Act::BlipCancel);
+            ui.text(&format!("{} · {}", t.name, t.label()), r, 14., 600, ui.c.accent);
+            if let smooth_platform::blip::Status::Sending(n, total) = t.status {
+                if total > 0 {
+                    let r = a.cut_top(5.);
+                    ui.chosen(r, 2., 0.15);
+                    ui.p.fill(rect(r.x, r.y, r.w * (n as f32 / total as f32).clamp(0., 1.), r.h), 2., ui.c.accent);
+                }
+            }
+        } else {
+            ui.text("Drop files on the Blip pill", a, 14., 400, ui.c.dim);
+        }
     }
+}
+pub fn blip_size(st: &State) -> (f32, f32) {
+    (356., st.blip_picker.as_ref().map_or(if st.blip_transfer.is_some() { 162. } else { 116. }, |p| 94. + 52. * p.names.len().clamp(1, 5) as f32))
+}
+pub fn draw(ui: &mut Ui) {
     let st = ui.st;
     let parts = parts(st, ui.ctx);
     let mut a = ui.p.area().inset(PAD, PAD);
     let head = a.cut_top(50.0);
     a.cut_top(12.0);
-    if st.blip_offered {
+    if st.blip_offered && st.cfg.bar.zone(smooth_core::config::Island::Blip).is_none() {
         blip_drop_target(ui, head);
     } else {
         header(ui, head);
@@ -807,8 +832,8 @@ mod tests {
     fn blip_choices_keep_their_command_indices_across_pages() {
         let easel = Easel::new();
         let (ctx, mut st) = (screen(1080.0), state());
-        st.blip_picker = Some(crate::blip::Picker { title: "Notes.txt".into(), names: (0..7).map(|i| format!("Device {i}")).collect(), page: 1, reply: std::sync::mpsc::channel().0 });
-        let out = easel.draw(&st, ctx, size(&st, ctx), draw);
+        st.blip_picker = Some(crate::blip::Picker { loading: false, title: "Notes.txt".into(), names: (0..7).map(|i| format!("Device {i}")).collect(), page: 1, reply: std::sync::mpsc::channel().0 });
+        let out = easel.draw(&st, ctx, blip_size(&st), blip_panel);
         assert!(out.spots.iter().any(|s| matches!(s.act, Act::Close)));
         assert!(out.spots.iter().any(|s| matches!(s.act, Act::BlipPage(0))));
         assert_eq!(out.spots.iter().filter_map(|s| if let Act::BlipChoose(i) = s.act { Some(i) } else { None }).collect::<Vec<_>>(), [5, 6]);

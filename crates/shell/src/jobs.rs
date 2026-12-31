@@ -86,7 +86,7 @@ pub enum Msg {
     /// An app with that name could not open what was dropped on it.
     NotOpened(String),
     BlipChoices(u64, Vec<String>),
-    BlipDone(u64, bool),
+    BlipUpdate(u64, smooth_platform::blip::Status),
     /// To be pinned to the bar behind that app, or first of all.
     Dropped(Vec<smooth_core::tasks::Shortcut>, Option<String>),
     /// A file that could not be written.

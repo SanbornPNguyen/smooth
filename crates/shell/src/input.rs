@@ -2248,7 +2248,7 @@ impl App {
         if files && matches!(on, Some(Act::Url(to)) if to == crate::views::bar::BIN) {
             return Some(Goal::Bin);
         }
-        if files && self.st.blip_offered && matches!(on, Some(Act::BlipDrop)) {
+        if files && (slot == Slot::Bar(Island::Blip) || self.st.blip_offered && matches!(on, Some(Act::BlipDrop))) {
             return Some(Goal::Blip);
         }
         if load == Load::Programs && slot == Slot::Bar(Island::Apps) && !self.st.cfg.bar.locked {
@@ -2270,21 +2270,22 @@ impl App {
             }
         });
     }
-    fn blip(&mut self, files: Vec<String>, at: (i32, i32)) {
-        self.open(What::Home, None, None);
+    fn blip(&mut self, files: Vec<String>) {
+        self.open(What::Widget(Island::Blip), None, None);
+        if self.st.blip_transfer.as_ref().is_some_and(|t| t.active()) {
+            self.say("Blip", "A transfer is already running");
+            return;
+        }
+        self.st.blip_transfer = None;
         let (reply, rx) = std::sync::mpsc::channel();
+        let (cancel, stop) = std::sync::mpsc::channel();
+        self.st.blip_stop = Some(cancel);
         self.st.blip_id += 1;
         let id = self.st.blip_id;
-        let title = files.iter().filter_map(|s| std::path::Path::new(s).file_name()?.to_str()).take(3).collect::<Vec<_>>().join(", ");
-        self.st.blip_picker = Some(crate::blip::Picker { title, names: vec![], page: 0, reply });
+        let title = if files.len() > 1 { format!("{} items", files.len()) } else { std::path::Path::new(&files[0]).file_name().unwrap_or_default().to_string_lossy().into_owned() };
+        self.st.blip_picker = Some(crate::blip::Picker { title, loading: true, names: vec![], page: 0, reply });
         let link = self.link.clone();
-        util::thread("blip", move || {
-            let ok = crate::blip::send(&files, at, |names| {
-                link.send(Msg::BlipChoices(id, names));
-                rx.recv().ok()
-            });
-            link.send(Msg::BlipDone(id, ok));
-        });
+        util::thread("blip", move || crate::blip::run(files, id, link, rx, stop));
     }
     pub fn dropped(&mut self, h: isize, load: Load, at: (i32, i32), files: Vec<String>, pictures: Vec<Vec<u8>>, text: Option<String>) {
         use smooth_core::stash::StashKind;
@@ -2296,7 +2297,7 @@ impl App {
         match goal.filter(|_| !files.is_empty()) {
             Some(Goal::Bin) => return self.recycle(files),
             Some(Goal::Open(id)) => return self.open_files(id, files),
-            Some(Goal::Blip) => return self.blip(files, at),
+            Some(Goal::Blip) => return self.blip(files),
             Some(Goal::Pin(after)) => {
                 let link = self.link.clone();
                 util::thread("shortcuts", move || link.send(Msg::Dropped(files.iter().map(|f| apps::shortcut(f)).collect(), after)));

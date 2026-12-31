@@ -1741,17 +1741,18 @@ impl App {
             Msg::BlipChoices(id, names) => {
                 if id == self.st.blip_id {
                     if let Some(p) = &mut self.st.blip_picker {
+                        p.loading = false;
                         p.names = names;
                         self.dirty |= topic::VIEW;
                     }
                 }
             }
-            Msg::BlipDone(id, ok) => {
-                if id == self.st.blip_id && self.st.blip_picker.is_some() {
-                    self.close(false);
-                }
-                if !ok && id == self.st.blip_id {
-                    self.say(tr("That did not work"), "Blip");
+            Msg::BlipUpdate(id, status) => {
+                if id == self.st.blip_id {
+                    if let Some(t) = &mut self.st.blip_transfer {
+                        t.status = status;
+                        self.dirty |= topic::VIEW;
+                    }
                 }
             }
             Msg::NotOpened(name) => self.say(tr("That did not work"), &name),

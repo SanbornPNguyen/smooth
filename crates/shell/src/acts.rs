@@ -143,11 +143,26 @@ impl App {
                     self.open(w, Some(at.monitor), from)
                 }
             }
+            Act::BlipCancel => {
+                if let Some(t) = &self.st.blip_transfer {
+                    if t.active() {
+                        let _ = t.cancel.send(());
+                    } else {
+                        self.st.blip_transfer = None;
+                        self.close(false);
+                    }
+                }
+            }
             Act::BlipChoose(i) => {
-                if let Some(p) = self.st.blip_picker.take() {
-                    self.expect();
-                    self.close(false);
-                    let _ = p.reply.send(i);
+                if let (Some(p), Some(cancel)) = (self.st.blip_picker.take(), self.st.blip_stop.take()) {
+                    if let Some(name) = p.names.get(i) {
+                        self.st.blip_transfer = Some(crate::blip::Transfer { name: name.clone(), title: p.title, status: smooth_platform::blip::Status::Waiting, cancel });
+                        if p.reply.send(i).is_err() {
+                            self.st.blip_transfer = None;
+                            self.say("Blip", "Check Blip");
+                        }
+                        self.dirty |= topic::VIEW;
+                    }
                 }
             }
             Act::BlipPage(page) => {

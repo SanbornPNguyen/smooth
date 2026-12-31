@@ -1,42 +1,44 @@
-use std::process::{Command, Stdio};
+use crate::jobs::Msg;
+use smooth_platform::blip::{self, Status};
+use std::sync::mpsc::Sender;
 
-use std::io::{BufRead, Write};
 pub struct Picker {
     pub title: String,
     pub names: Vec<String>,
+    pub loading: bool,
     pub page: usize,
-    pub reply: std::sync::mpsc::Sender<usize>,
+    pub reply: Sender<usize>,
 }
-pub fn send(files: &[String], at: (i32, i32), select: impl FnOnce(Vec<String>) -> Option<usize>) -> bool {
-    let run = || -> std::io::Result<bool> {
-        let mut child = Command::new(std::env::current_exe()?).arg("--blip").arg(at.0.to_string()).arg(at.1.to_string()).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
-        let exchange = || -> std::io::Result<()> {
-            let mut pipe = child.stdin.take().unwrap();
-            writeln!(pipe, "{}", serde_json::to_string(files)?)?;
-            let mut line = String::new();
-            if std::io::BufReader::new(child.stdout.take().unwrap()).read_line(&mut line)? != 0 {
-                if let Some(i) = select(serde_json::from_str(&line)?) {
-                    writeln!(pipe, "{i}")?;
-                }
-            }
-            Ok(())
-        };
-        let result = exchange();
-        Ok(child.wait()?.success() && result.is_ok())
+pub struct Transfer {
+    pub name: String,
+    pub title: String,
+    pub status: Status,
+    pub cancel: Sender<()>,
+}
+impl Transfer {
+    pub fn active(&self) -> bool {
+        matches!(self.status, Status::Waiting | Status::Sending(..) | Status::Paused)
+    }
+    pub fn label(&self) -> String {
+        match self.status {
+            Status::Waiting => "Waiting".into(),
+            Status::Sending(done, total) if total > 0 => format!("{:.0}%", (100.0 * done as f64 / total as f64).clamp(0., 99.)),
+            Status::Sending(..) => "Sending".into(),
+            Status::Paused => "Paused".into(),
+            Status::Cancelled => "Cancelled".into(),
+            Status::Sent => "Sent".into(),
+            Status::Failed => "Check Blip".into(),
+        }
+    }
+}
+pub fn run(files: Vec<String>, id: u64, link: crate::jobs::Link, rx: std::sync::mpsc::Receiver<usize>, stop: std::sync::mpsc::Receiver<()>) {
+    let Ok(list) = blip::devices() else {
+        link.send(Msg::BlipChoices(id, vec![]));
+        return;
     };
-    run().unwrap_or(false)
-}
-
-pub fn choose(x: &str, y: &str) -> windows::core::Result<()> {
-    use windows::Win32::Foundation::E_INVALIDARG;
-    let at = (x.parse().map_err(|_| E_INVALIDARG)?, y.parse().map_err(|_| E_INVALIDARG)?);
-    let mut line = String::new();
-    std::io::stdin().read_line(&mut line).map_err(|_| E_INVALIDARG)?;
-    let files: Vec<String> = serde_json::from_str(&line).map_err(|_| E_INVALIDARG)?;
-    smooth_platform::blip::choose(&files, at, |names| {
-        writeln!(std::io::stdout(), "{}", serde_json::to_string(names).map_err(|_| E_INVALIDARG)?).map_err(|_| E_INVALIDARG)?;
-        line.clear();
-        std::io::stdin().read_line(&mut line).map_err(|_| E_INVALIDARG)?;
-        Ok(line.trim().parse().ok())
-    })
+    link.send(Msg::BlipChoices(id, list.iter().map(|d| d.name.clone()).collect()));
+    let Some(d) = rx.recv().ok().and_then(|i| list.get(i)) else { return };
+    if blip::send(d, files, stop, |status| link.send(Msg::BlipUpdate(id, status))).is_err() {
+        link.send(Msg::BlipUpdate(id, Status::Failed));
+    }
 }

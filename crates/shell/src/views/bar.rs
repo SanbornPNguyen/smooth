@@ -257,6 +257,7 @@ fn whole(st: &State, i: Island, monitor: isize) -> Option<(String, Act)> {
         Island::Network => w("Network"),
         Island::Ai => w("AI limits"),
         Island::Github => w("GitHub"),
+        Island::Blip => w("Blip"),
         Island::ScreenTime => w("Screen time"),
         Island::Wallpaper => w("Wallpaper"),
         Island::ShowDesktop => Some((super::settings::island_name(i).into(), Act::ShowDesktop)),
@@ -890,6 +891,14 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
             if quiet && all.last().is_some_and(|x| !x.1.is_empty()) {
                 f.x += edge;
                 return;
+            }
+        }
+        Island::Blip => {
+            let active = st.blip_transfer.as_ref();
+            f.icon(if active.is_some_and(|t| t.status == smooth_platform::blip::Status::Sent) { g::CHECK } else { g::PHONE }, 16., c.accent);
+            if !f.down {
+                f.gap(6.);
+                f.text(&active.map_or_else(|| "Blip".into(), |t| t.label()), 13., 600, c.text);
             }
         }
         // The week is a line below the number.
