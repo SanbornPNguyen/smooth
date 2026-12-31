@@ -205,6 +205,10 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
                 What::Home
             }
         }
+        "home-blip" => {
+            st.blip_offered = true;
+            What::Home
+        }
         "calendar" => What::Calendar,
         "month" => {
             st.month = true;

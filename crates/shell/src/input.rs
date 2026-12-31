@@ -12,6 +12,7 @@ use crate::uia::Ask;
 use crate::views::topic;
 use crate::win::{self, Button, Ev, Touch};
 use smooth_compose::reading::starts_rtl;
+use smooth_core::blip;
 use smooth_core::config::{Bar, General, Island, Scrolling, TrayDrop, Wheel};
 use smooth_core::edit::{Move, TextBox};
 use smooth_core::finger::{self, Finger, Lift, Step, Under};
@@ -99,6 +100,7 @@ enum Goal {
     Pin(Option<String>),
     Open(String),
     Bin,
+    Blip,
 }
 
 /// A finger, and what it came down on.
@@ -634,6 +636,7 @@ impl App {
     fn press(&mut self, h: isize, button: Button, sx: i32, sy: i32) {
         let Some(n) = self.index(h) else { return };
         self.dropping = false;
+        self.offer_blip(false);
         if matches!(self.grab, Grab::Window | Grab::Tray | Grab::Start { .. }) {
             // Any other button means "never mind".
             win::capture(None);
@@ -2204,15 +2207,20 @@ impl App {
                 self.last = (sx, sy);
                 self.at_the_edge(n);
                 let (x, y) = self.screens[n].desktop_point(sx, sy);
+                if !self.dropping {
+                    let files = matches!(load, Load::Files | Load::Programs);
+                    self.offer_blip(files && self.st.apps.iter().any(|a| blip::installed(&a.id, &a.name)));
+                }
                 self.dropping = true;
                 self.point(n, Some((x, y)));
                 drop::hint(self.goal(n, x, y, load).map(|g| match g {
                     Goal::Bin => Hint { does: Does::Move, text: tr("Recycle Bin").into() },
                     Goal::Pin(_) => Hint { does: Does::Link, text: tr("Pin to the bar").into() },
                     Goal::Open(id) => Hint { does: Does::Copy, text: tr("Open with {}").replace("{}", &self.st.app_name(&id)) },
+                    Goal::Blip => Hint { does: Does::Copy, text: tr("Open with {}").replace("{}", blip::NAME) },
                 }));
                 let on_pill = load != Load::Other && matches!(self.screens[n].hit(&self.st, x, y), Some((Slot::Bar(Island::Pill), _)));
-                if on_pill && self.shown.panel.is_none() && self.st.cfg.home.stash {
+                if on_pill && self.shown.panel.is_none() && (self.st.cfg.home.stash || self.st.blip_offered) {
                     (self.st.tab, self.st.day) = (Tab::Stash, self.st.today());
                     if let (m, Some(r)) = (self.screens[n].m.id, self.screens[n].island(Island::Pill)) {
                         self.open_soft(What::Home, m, r);
@@ -2223,8 +2231,14 @@ impl App {
             None => {
                 self.point(n, None);
                 self.dropping = false;
+                self.offer_blip(false);
                 self.after(Tick::Unhover, 350)
             }
+        }
+    }
+    fn offer_blip(&mut self, on: bool) {
+        if std::mem::replace(&mut self.st.blip_offered, on) != on {
+            self.dirty |= topic::VIEW;
         }
     }
     fn goal(&self, n: usize, x: f32, y: f32, load: Load) -> Option<Goal> {
@@ -2233,6 +2247,9 @@ impl App {
         let on = place.and_then(|p| self.screens[n].spot(slot, p)).map(|s| &s.0.act);
         if files && matches!(on, Some(Act::Url(to)) if to == crate::views::bar::BIN) {
             return Some(Goal::Bin);
+        }
+        if files && self.st.blip_offered && matches!(on, Some(Act::BlipDrop)) {
+            return Some(Goal::Blip);
         }
         if load == Load::Programs && slot == Slot::Bar(Island::Apps) && !self.st.cfg.bar.locked {
             let s = self.screens[n].surface(slot)?;
@@ -2253,6 +2270,16 @@ impl App {
             }
         });
     }
+    fn blip(&mut self, files: Vec<String>, at: (i32, i32)) {
+        self.expect();
+        self.close(false);
+        let link = self.link.clone();
+        util::thread("blip", move || {
+            if !crate::blip::send(&files, at) {
+                link.send(Msg::NotOpened(blip::NAME.into()));
+            }
+        });
+    }
     pub fn dropped(&mut self, h: isize, load: Load, at: (i32, i32), files: Vec<String>, pictures: Vec<Vec<u8>>, text: Option<String>) {
         use smooth_core::stash::StashKind;
         let goal = self.index(h).and_then(|n| {
@@ -2263,6 +2290,7 @@ impl App {
         match goal.filter(|_| !files.is_empty()) {
             Some(Goal::Bin) => return self.recycle(files),
             Some(Goal::Open(id)) => return self.open_files(id, files),
+            Some(Goal::Blip) => return self.blip(files, at),
             Some(Goal::Pin(after)) => {
                 let link = self.link.clone();
                 util::thread("shortcuts", move || link.send(Msg::Dropped(files.iter().map(|f| apps::shortcut(f)).collect(), after)));

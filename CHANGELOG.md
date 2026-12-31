@@ -3,6 +3,13 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smooth: what they will notice, in plain words.
 
+## Unreleased
+
+### New
+
+- With Blip installed, files dragged onto the pill can be dropped on *Open with Blip*. It then asks which device gets them. Dropped
+  anywhere else there, they go to the stash as before.
+
 ## 0.7.1
 
 ### Fixed

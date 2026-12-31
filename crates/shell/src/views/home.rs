@@ -129,12 +129,8 @@ fn no_words(ui: &mut Ui, list: Rect) {
     ui.empty(list, g::TEXT, title, tr("They come from lrclib.net"));
 }
 
-pub fn draw(ui: &mut Ui) {
+fn header(ui: &mut Ui, mut head: Rect) {
     let (st, c) = (ui.st, ui.c);
-    let parts = parts(st, ui.ctx);
-    let mut a = ui.p.area().inset(PAD, PAD);
-    let mut head = a.cut_top(50.0);
-    a.cut_top(12.0);
     let set = head.cut_right(36.0);
     ui.icon_button(set.center(34.0, 34.0), g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::General)));
     if let Some(r) = st.update.newer() {
@@ -154,6 +150,29 @@ pub fn draw(ui: &mut Ui) {
         date += &format!(" · {}", d.full);
     }
     ui.text(&date, rect(head.x, head.y + 28.0, head.w, 18.0), 12.5, 400, c.dim);
+}
+fn blip_drop_target(ui: &mut Ui, r: Rect) {
+    let c = ui.c;
+    let text = tr("Open with {}").replace("{}", smooth_core::blip::NAME);
+    ui.chosen(r, 14.0, 0.18);
+    let mut a = r.inset(14.0, 0.0);
+    ui.p.icon(g::PHONE, a.cut_left(24.0), 16.0, c.accent);
+    a.cut_left(8.0);
+    ui.text(&text, a.center(a.w, 22.0), 14.0, 600, c.text);
+    ui.spot(r, &text, 14.0, Act::BlipDrop);
+}
+
+pub fn draw(ui: &mut Ui) {
+    let st = ui.st;
+    let parts = parts(st, ui.ctx);
+    let mut a = ui.p.area().inset(PAD, PAD);
+    let head = a.cut_top(50.0);
+    a.cut_top(12.0);
+    if st.blip_offered {
+        blip_drop_target(ui, head);
+    } else {
+        header(ui, head);
+    }
 
     if parts.media {
         media(ui, a.cut_top(116.0));
@@ -737,6 +756,18 @@ mod tests {
         let (list, total) = out.body.unwrap();
         assert!(clear(&out).unwrap().y >= list.bottom());
         assert!(clear(&easel.draw(&st, ctx, (list.w, total), body)).is_none(), "one is enough");
+    }
+    #[test]
+    fn files_held_over_the_bar_find_blip_whatever_else_is_shown() {
+        let easel = Easel::new();
+        let (ctx, mut st) = (screen(1080.0), state());
+        let targets = |st: &State| easel.draw(st, ctx, size(st, ctx), draw).spots.iter().filter(|s| matches!(s.act, Act::BlipDrop)).count();
+        assert_eq!(targets(&st), 0, "only while files are held");
+        let before = size(&st, ctx);
+        st.blip_offered = true;
+        assert_eq!((targets(&st), size(&st, ctx)), (1, before));
+        (st.cfg.home.stash, st.cfg.home.todo, st.cfg.home.notifications, st.month) = (false, false, false, true);
+        assert_eq!(targets(&st), 1);
     }
     #[test]
     fn older_ones_of_a_sender_wait_behind_the_newest() {

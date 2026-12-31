@@ -250,6 +250,12 @@ A picture counts as a screenshot if it comes from a program that takes them, or 
 the pointer to its place in the pill. While the editor of the Snipping Tool is in front, each stroke copies the picture again;
 only the last version is worth keeping, so it replaces the one before.
 
+During a file drag, the Home header offers *Open with Blip* if Smooth found Blip in the app list. The stash stays in place.
+A drop on the header starts a short-lived copy of Smooth with the selection on standard input. Explorer extensions run there
+so a crash in one cannot close the bar. The helper looks for a single Explorer command class in Blip's Store manifest.
+If that class is unavailable, it looks for one enabled Blip send command in the classic menu. A submenu requires a choice.
+Smooth never retries an invocation or chooses a recipient.
+
 A download is complete when a browser gives the file its real name, after one such as `.crdownload` or `.part`. While the switch for it is on, a
 thread sleeps until a name in that folder changes (`platform/downloads.rs`); it never looks by itself. A click opens the file, but one that would
 start something is only shown in its folder.
