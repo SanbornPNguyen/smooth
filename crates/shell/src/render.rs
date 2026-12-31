@@ -205,6 +205,17 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
                 What::Home
             }
         }
+        "blip-transfers" => {
+            use smooth_platform::blip::{Row, Status};
+            let rows = [("Photo.jpg", true, Status::Waiting), ("Project.zip", false, Status::Sending(40000000, 100000000)), ("Documents", false, Status::Paused)]
+                .into_iter()
+                .map(|(title, invite, status)| Row { id: title.into(), title: title.into(), incoming: invite, invite, name: "iPhone".into(), status, rate: 2000000 })
+                .collect();
+            let now = std::time::Instant::now();
+            st.feed.merge(rows, now);
+            while st.feed.frame(now) {}
+            What::Widget(Island::Blip)
+        }
         "blip-picker" => {
             st.blip_picker = Some(crate::blip::Picker { loading: false, title: "Sample file.txt".into(), names: vec!["iPhone".into(), "Laptop".into()], page: 0, reply: std::sync::mpsc::channel().0 });
             What::Widget(Island::Blip)

@@ -57,6 +57,8 @@ fn measure_every(on_bar: bool, opened: bool, game: bool, looks: u32) -> Option<u
 /// Things that happen at a time.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tick {
+    BlipRead,
+    BlipFrame,
     Minute,
     Second,
     /// The next second on the clock of the bar.
@@ -592,6 +594,7 @@ impl App {
         // To the very end.
         std::mem::forget(os::files::watch(&util::data_dir(), move || link.send(Msg::DataChanged)));
         a.watch_sources();
+        a.after(Tick::BlipRead, 0);
         a.refresh_apps();
         os::wallpaper::watch(a.link.post(|()| Msg::DesktopChanged));
         a.wallpaper();
@@ -894,6 +897,27 @@ impl App {
 
     fn tick(&mut self, t: Tick) {
         match t {
+            Tick::BlipRead => {
+                let f = &mut self.st.feed;
+                if !f.busy && (self.st.cfg.bar.zone(Island::Blip).is_some() || !f.pending.is_empty() || f.rows.iter().any(|t| t.row.active())) {
+                    f.busy = true;
+                    let last = f.last;
+                    let link = self.link.clone();
+                    util::thread("blip state", move || link.send(Msg::BlipSnapshot(os::blip::snapshot(last))));
+                }
+            }
+            Tick::BlipFrame => {
+                let now = Instant::now();
+                let was_visible = !self.st.feed.rows.is_empty();
+                if self.st.feed.frame(now) {
+                    self.later(Tick::BlipFrame, 32);
+                } else if let Some(end) = self.st.feed.rows.iter().filter_map(|t| t.end).min() {
+                    self.at(Tick::BlipFrame, end);
+                } else if was_visible && self.st.feed.rows.is_empty() && self.st.feed.pending.is_empty() && self.st.blip_picker.is_none() && self.panel() == Some(&What::Widget(Island::Blip)) {
+                    self.close(false);
+                }
+                self.dirty |= topic::VIEW;
+            }
             Tick::StartGroup => self.arm_start_group(),
             Tick::Minute => {
                 let was = std::mem::replace(&mut self.st.now, util::local_now());
@@ -1738,22 +1762,52 @@ impl App {
                 self.unanswered = None;
                 self.show(&id);
             }
-            Msg::BlipChoices(id, names) => {
-                if id == self.st.blip_id {
-                    if let Some(p) = &mut self.st.blip_picker {
+            Msg::BlipChoices(id, names, error) => {
+                if id == st.blip_id {
+                    if let Some(p) = &mut st.blip_picker {
+                        st.feed.error = error;
                         p.loading = false;
                         p.names = names;
                         self.dirty |= topic::VIEW;
                     }
                 }
             }
-            Msg::BlipUpdate(id, status) => {
-                if id == self.st.blip_id {
-                    if let Some(t) = &mut self.st.blip_transfer {
-                        t.status = status;
+            Msg::BlipStarted(id) => {
+                st.feed.pending.push(id);
+                self.later(Tick::BlipRead, 0);
+                self.dirty |= topic::VIEW;
+            }
+            Msg::BlipFailed(id) => {
+                st.feed.pending.retain(|k| *k != id);
+                self.say("Blip", "Check transfer history before retrying");
+                self.dirty |= topic::VIEW;
+            }
+            Msg::BlipSnapshot(result) => {
+                let f = &mut st.feed;
+                f.busy = false;
+                let mut delay = 120;
+                match result {
+                    Ok((id, rows)) => {
+                        f.last = id;
+                        f.error = None;
+                        f.merge(rows, Instant::now());
+                        self.later(Tick::BlipFrame, 0);
+                    }
+                    Err(e) if matches!(e.kind(), std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock) && f.last != 0 => {
+                        f.last = 0;
+                    }
+                    Err(e) => {
+                        f.last = 0;
+                        if matches!(e.kind(), std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::InvalidData) {
+                            f.rows.clear();
+                            f.pending.clear();
+                        }
+                        f.error = Some(crate::blip::problem(e));
+                        delay = 10000;
                         self.dirty |= topic::VIEW;
                     }
                 }
+                self.later(Tick::BlipRead, delay);
             }
             Msg::NotOpened(name) => self.say(tr("That did not work"), &name),
             Msg::Dropped(all, after) => self.pin_dropped(&all, after.as_deref()),
@@ -3513,6 +3567,9 @@ impl App {
         let now = self.st.cfg.clone();
         if was == now {
             return;
+        }
+        if was.bar.zone(Island::Blip) != now.bar.zone(Island::Blip) {
+            self.later(Tick::BlipRead, 0);
         }
         self.unsaved.config = true;
         self.after(Tick::Save, 400);

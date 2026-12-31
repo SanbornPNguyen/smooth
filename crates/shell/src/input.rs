@@ -2272,20 +2272,13 @@ impl App {
     }
     fn blip(&mut self, files: Vec<String>) {
         self.open(What::Widget(Island::Blip), None, None);
-        if self.st.blip_transfer.as_ref().is_some_and(|t| t.active()) {
-            self.say("Blip", "A transfer is already running");
-            return;
-        }
-        self.st.blip_transfer = None;
         let (reply, rx) = std::sync::mpsc::channel();
-        let (cancel, stop) = std::sync::mpsc::channel();
-        self.st.blip_stop = Some(cancel);
         self.st.blip_id += 1;
         let id = self.st.blip_id;
         let title = if files.len() > 1 { format!("{} items", files.len()) } else { std::path::Path::new(&files[0]).file_name().unwrap_or_default().to_string_lossy().into_owned() };
         self.st.blip_picker = Some(crate::blip::Picker { title, loading: true, names: vec![], page: 0, reply });
         let link = self.link.clone();
-        util::thread("blip", move || crate::blip::run(files, id, link, rx, stop));
+        util::thread("blip", move || crate::blip::run(files, id, link, rx));
     }
     pub fn dropped(&mut self, h: isize, load: Load, at: (i32, i32), files: Vec<String>, pictures: Vec<Vec<u8>>, text: Option<String>) {
         use smooth_core::stash::StashKind;

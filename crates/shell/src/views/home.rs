@@ -179,7 +179,7 @@ pub fn blip_panel(ui: &mut Ui) {
         ui.text(&p.title, h, 12.5, 400, ui.c.dim);
         a.cut_top(10.);
         if p.names.is_empty() {
-            ui.text(if p.loading { "…" } else { "Open Blip and check your devices" }, a, 14., 400, ui.c.dim);
+            ui.text(if p.loading { "…" } else { ui.st.feed.error.unwrap_or("No other devices found") }, a, 14., 400, ui.c.dim);
         }
         for (i, name) in p.names.iter().enumerate().skip(p.page * 5).take(5) {
             let mut r = a.cut_top(52.).inset(0., 3.);
@@ -200,26 +200,53 @@ pub fn blip_panel(ui: &mut Ui) {
         h.cut_left(6.);
         ui.text("Blip", h, 18., 600, ui.c.text);
         a.cut_top(12.);
-        if let Some(t) = &ui.st.blip_transfer {
-            ui.text(&t.title, a.cut_top(24.), 14., 600, ui.c.text);
-            let mut r = a.cut_top(40.);
-            let b = r.cut_right(36.);
-            ui.icon_button(b, if t.active() { g::STOP } else { g::CHECK }, if t.active() { "Cancel transfer" } else { tr("Dismiss") }, Act::BlipCancel);
-            ui.text(&format!("{} · {}", t.name, t.label()), r, 14., 600, ui.c.accent);
-            if let smooth_platform::blip::Status::Sending(n, total) = t.status {
-                if total > 0 {
-                    let r = a.cut_top(5.);
-                    ui.chosen(r, 2., 0.15);
-                    ui.p.fill(rect(r.x, r.y, r.w * (n as f32 / total as f32).clamp(0., 1.), r.h), 2., ui.c.accent);
+        use smooth_platform::blip::{Control, Status};
+        let feed = &ui.st.feed;
+        if feed.rows.len() > 3 {
+            ui.icon_button(h.cut_right(32.), g::RIGHT, "Next transfers", Act::BlipNext);
+        }
+        if let Some(msg) = feed.error {
+            ui.text(msg, a.cut_top(26.), 13., 600, ui.c.bad);
+        }
+        if feed.rows.is_empty() && feed.error.is_none() {
+            ui.text(if feed.pending.is_empty() { "Drop files on the Blip pill" } else { "Preparing transfer…" }, a, 14., 400, ui.c.dim);
+        }
+        for t in feed.rows.iter().skip(feed.page * 3).take(3) {
+            let mut r = a.cut_top(78.).inset(0., 3.);
+            ui.card(r);
+            r = r.inset(10., 6.);
+            let action = |c| Act::BlipControl(t.row.id.clone(), c);
+            if feed.error.is_none() && t.row.active() {
+                if t.row.invite {
+                    ui.icon_button(r.cut_right(34.).center(32., 32.), g::CLOSE, "Decline", action(Control::Decline));
+                    ui.icon_button(r.cut_right(34.).center(32., 32.), g::CHECK, "Accept", action(Control::Accept));
+                } else {
+                    ui.icon_button(r.cut_right(34.).center(32., 32.), g::STOP, "Cancel transfer", action(Control::Cancel));
+                    if t.row.status == Status::Paused {
+                        ui.icon_button(r.cut_right(34.).center(32., 32.), g::PLAY, "Resume", action(Control::Resume));
+                    } else if matches!(t.row.status, Status::Sending(..)) {
+                        ui.icon_button(r.cut_right(34.).center(32., 32.), g::PAUSE, "Pause", action(Control::Pause));
+                    }
                 }
             }
-        } else {
-            ui.text("Drop files on the Blip pill", a, 14., 400, ui.c.dim);
+            let mut title = r.cut_top(24.);
+            ui.p.icon(if t.row.incoming { g::DOWNLOAD } else { g::UP }, title.cut_left(20.), 12., ui.c.dim);
+            title.cut_left(4.);
+            ui.text(&t.row.title, title, 14., 600, ui.c.text);
+            ui.text(&t.detail(), r.cut_top(25.), 12.5, 500, ui.c.accent);
+            if matches!(t.row.status, Status::Sending(..)) {
+                let b = r.cut_bottom(4.);
+                ui.chosen(b, 2., 0.15);
+                ui.p.fill(rect(b.x, b.y, b.w * t.shown, b.h), 2., ui.c.accent);
+            }
         }
     }
 }
 pub fn blip_size(st: &State) -> (f32, f32) {
-    (356., st.blip_picker.as_ref().map_or(if st.blip_transfer.is_some() { 162. } else { 116. }, |p| 94. + 52. * p.names.len().clamp(1, 5) as f32))
+    if let Some(p) = &st.blip_picker {
+        return (356., 94. + 52. * p.names.len().clamp(1, 5) as f32);
+    }
+    (408., 82. + if st.feed.rows.is_empty() { 36. } else { 78. * st.feed.rows.len().min(3) as f32 } + if st.feed.error.is_some() { 26. } else { 0. })
 }
 pub fn draw(ui: &mut Ui) {
     let st = ui.st;
@@ -837,6 +864,27 @@ mod tests {
         assert!(out.spots.iter().any(|s| matches!(s.act, Act::Close)));
         assert!(out.spots.iter().any(|s| matches!(s.act, Act::BlipPage(0))));
         assert_eq!(out.spots.iter().filter_map(|s| if let Act::BlipChoose(i) = s.act { Some(i) } else { None }).collect::<Vec<_>>(), [5, 6]);
+    }
+    #[test]
+    fn incoming_blip_has_only_explicit_accept_and_decline() {
+        use smooth_platform::blip::{Control, Row, Status};
+        let easel = Easel::new();
+        let (ctx, mut st) = (screen(1080.), state());
+        st.feed.merge(vec![Row { id: "one".into(), title: "A".into(), name: "Device".into(), incoming: true, invite: true, status: Status::Waiting, rate: 0 }], std::time::Instant::now());
+        let out = easel.draw(&st, ctx, blip_size(&st), blip_panel);
+        let actions = out
+            .spots
+            .iter()
+            .filter_map(|s| {
+                if let Act::BlipControl(id, c) = &s.act {
+                    assert_eq!(id, "one");
+                    Some(*c)
+                } else {
+                    None
+                }
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(actions, [Control::Decline, Control::Accept]);
     }
     #[test]
     fn older_ones_of_a_sender_wait_behind_the_newest() {

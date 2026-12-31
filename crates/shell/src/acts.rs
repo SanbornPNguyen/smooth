@@ -143,26 +143,20 @@ impl App {
                     self.open(w, Some(at.monitor), from)
                 }
             }
-            Act::BlipCancel => {
-                if let Some(t) = &self.st.blip_transfer {
-                    if t.active() {
-                        let _ = t.cancel.send(());
-                    } else {
-                        self.st.blip_transfer = None;
-                        self.close(false);
-                    }
-                }
+            Act::BlipControl(id, c) => {
+                let link = self.link.clone();
+                util::thread("blip command", move || crate::blip::command(link, id, c));
+            }
+            Act::BlipNext => {
+                self.st.feed.page = (self.st.feed.page + 1) % self.st.feed.rows.len().div_ceil(3).max(1);
+                self.dirty |= topic::VIEW;
             }
             Act::BlipChoose(i) => {
-                if let (Some(p), Some(cancel)) = (self.st.blip_picker.take(), self.st.blip_stop.take()) {
-                    if let Some(name) = p.names.get(i) {
-                        self.st.blip_transfer = Some(crate::blip::Transfer { name: name.clone(), title: p.title, status: smooth_platform::blip::Status::Waiting, cancel });
-                        if p.reply.send(i).is_err() {
-                            self.st.blip_transfer = None;
-                            self.say("Blip", "Check Blip");
-                        }
-                        self.dirty |= topic::VIEW;
+                if let Some(p) = self.st.blip_picker.take() {
+                    if p.reply.send(i).is_err() {
+                        self.say("Blip", "Check Blip");
                     }
+                    self.dirty |= topic::VIEW;
                 }
             }
             Act::BlipPage(page) => {

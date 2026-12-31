@@ -8,7 +8,14 @@ use std::{
 use uds_windows::UnixStream;
 type Result<T> = io::Result<T>;
 #[derive(Clone, PartialEq, Message)]
+struct Request {
+    #[prost(uint64, tag = "1")]
+    last: u64,
+}
+#[derive(Clone, PartialEq, Message)]
 struct Response {
+    #[prost(uint64, tag = "1")]
+    id: u64,
     #[prost(message, optional, tag = "2")]
     state: Option<State>,
 }
@@ -59,7 +66,18 @@ struct Peer {
     device: String,
 }
 #[derive(Clone, PartialEq, Message)]
+struct Stats {
+    #[prost(double, tag = "1")]
+    kbps: f64,
+}
+#[derive(Clone, PartialEq, Message)]
 struct Transfer {
+    #[prost(message, optional, tag = "200")]
+    peer: Option<Peer>,
+    #[prost(int32, tag = "700")]
+    direction: i32,
+    #[prost(message, optional, tag = "1200")]
+    stats: Option<Stats>,
     #[prost(int32, tag = "800")]
     status: i32,
     #[prost(int64, tag = "1100")]
@@ -136,7 +154,7 @@ fn number(r: &mut impl Read) -> Result<u64> {
 fn call(method: &str, payload: &[u8]) -> Result<Vec<u8>> {
     let mut socket = UnixStream::connect(std::env::temp_dir().join("net.blip.desktop").join("sock"))?;
     let timeout = Some(Duration::from_secs(5));
-    socket.set_read_timeout(timeout)?;
+    socket.set_read_timeout(if method.ends_with("GetState") && !payload.is_empty() { Some(Duration::from_secs(60)) } else { timeout })?;
     socket.set_write_timeout(timeout)?;
     let mut request = vec![];
     for (control, id, data) in [(3, 1, method.as_bytes()), (5, 2, payload), (13, 3, &[][..])] {
@@ -165,9 +183,19 @@ fn call(method: &str, payload: &[u8]) -> Result<Vec<u8>> {
         }
     }
 }
+fn read(last: u64) -> Result<(u64, State)> {
+    decode_state(&call("/rpc.Service/GetState", &Request { last }.encode_to_vec())?)
+}
+fn decode_state(bytes: &[u8]) -> Result<(u64, State)> {
+    let msg = Response::decode(bytes).map_err(|_| invalid())?;
+    let s = msg.state.filter(|s| s.version == 1).ok_or_else(invalid)?;
+    if !s.auth.as_ref().is_some_and(|a| !a.user.is_empty() && !a.device.is_empty()) {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    Ok((msg.id, s))
+}
 fn state() -> Result<State> {
-    let msg = Response::decode(call("/rpc.Service/GetState", &[])?.as_slice()).map_err(|_| invalid())?;
-    msg.state.filter(|s| s.version == 1).ok_or_else(invalid)
+    Ok(read(0)?.1)
 }
 fn dispatch(name: &str, body: impl Message) -> Result<()> {
     let event = Envelope { url: format!("type.googleapis.com/event.Transfer{name}"), value: body.encode_to_vec() };
@@ -217,39 +245,142 @@ impl Transfer {
         }
     }
 }
-pub fn send(target: &Recipient, paths: Vec<String>, cancel: std::sync::mpsc::Receiver<()>, mut update: impl FnMut(Status)) -> Result<()> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Control {
+    Cancel,
+    Accept,
+    Decline,
+    Pause,
+    Resume,
+}
+#[derive(Clone, Debug, PartialEq)]
+pub struct Row {
+    pub id: String,
+    pub name: String,
+    pub title: String,
+    pub incoming: bool,
+    pub invite: bool,
+    pub status: Status,
+    pub rate: u64,
+}
+impl Row {
+    pub fn active(&self) -> bool {
+        matches!(self.status, Status::Waiting | Status::Paused | Status::Sending(..))
+    }
+    pub fn allows(&self, c: Control) -> bool {
+        match c {
+            Control::Accept | Control::Decline => self.invite,
+            Control::Cancel => self.active() && !self.invite,
+            Control::Pause => matches!(self.status, Status::Sending(..)),
+            Control::Resume => self.status == Status::Paused,
+        }
+    }
+}
+fn rows(s: &State) -> Vec<Row> {
+    let Some(auth) = &s.auth else { return vec![] };
+    let Some(me) = s.users.as_ref().and_then(|u| u.discovered.values().find(|u| u.id == auth.user)) else { return vec![] };
+    s.transfers
+        .iter()
+        .filter_map(|(id, t)| {
+            let peer = t.peer.as_ref()?;
+            if peer.user != auth.user || peer.device == auth.device || !matches!(t.direction, 1 | 2) || !(2..=9).contains(&t.status) {
+                return None;
+            }
+            let d = me.devices.values().find(|d| d.id == peer.device && !d.own)?;
+            let incoming = t.direction == 1;
+            let items = t.archive.as_ref().map(|a| &a.items);
+            let title = match items {
+                Some(m) if m.len() == 1 => m.keys().next()?.rsplit(['/', '\\']).find(|x| !x.is_empty()).unwrap_or("File").to_string(),
+                Some(m) if !m.is_empty() => format!("{} items", m.len()),
+                _ => "Files".into(),
+            };
+            Some(Row {
+                id: id.clone(),
+                title,
+                name: d.name.clone(),
+                incoming,
+                invite: incoming && matches!(t.status, 2 | 3),
+                status: t.status(),
+                rate: t.stats.as_ref().map_or(0, |v| (v.kbps * 125.) as u64),
+            })
+        })
+        .collect()
+}
+pub fn snapshot(last: u64) -> Result<(u64, Vec<Row>)> {
+    let (id, s) = read(last)?;
+    Ok((id, rows(&s)))
+}
+pub fn control(id: String, c: Control) -> Result<()> {
+    apply(&state()?, id, c, dispatch)
+}
+fn apply(s: &State, id: String, c: Control, mut emit: impl FnMut(&str, Action) -> Result<()>) -> Result<()> {
+    if !rows(s).iter().any(|r| r.id == id && r.allows(c)) {
+        return Err(invalid());
+    }
+    let event = match c {
+        Control::Cancel => "CancellationRequested",
+        Control::Pause => "PauseRequested",
+        Control::Resume => "Resume",
+        Control::Accept => "AcceptanceRequested",
+        Control::Decline => "DeclineRequested",
+    };
+    let action = Action { id, peer: None };
+    emit(event, action.clone())?;
+    if c == Control::Accept {
+        let _ = emit("Dismiss", action);
+    }
+    Ok(())
+}
+pub fn send(target: &Recipient, paths: Vec<String>, id: String) -> Result<()> {
     if paths.is_empty() || paths.iter().any(|p| !std::path::Path::new(p).exists()) {
         return Err(invalid());
     }
-    let id = format!("{:?}", windows::core::GUID::new().map_err(|_| invalid())?);
+    if !devices()?.iter().any(|d| d.peer == target.peer) {
+        return Err(invalid());
+    }
     let action = Action { id: id.clone(), peer: Some(target.peer.clone()) };
     let bare = Action { id: id.clone(), peer: None };
     dispatch("CreateRequested", action.clone())?;
     let start = dispatch("AddContentRequested", Content { id: id.clone(), paths }).and_then(|_| dispatch("InviteRequested", action));
     let _ = dispatch("Dismiss", bare.clone());
-    start?;
-    let mut last = None;
-    loop {
-        let snapshot = state()?;
-        let status = snapshot.transfers.get(&id).ok_or_else(invalid)?.status();
-        let done = matches!(status, Status::Sent | Status::Cancelled | Status::Failed);
-        if last.as_ref() != Some(&status) {
-            update(status.clone());
-            last = Some(status);
-        }
-        if done {
-            return Ok(());
-        }
-        match cancel.recv_timeout(Duration::from_millis(500)) {
-            Ok(()) => dispatch("CancellationRequested", bare.clone())?,
-            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
-            Err(_) => {}
-        }
-    }
+    start
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn version_and_login_are_checked_before_dispatch() {
+        for (version, kind) in [(2, io::ErrorKind::InvalidData), (1, io::ErrorKind::PermissionDenied)] {
+            let response = Response { id: 1, state: Some(State { version, ..Default::default() }) };
+            assert_eq!(decode_state(&response.encode_to_vec()).unwrap_err().kind(), kind);
+        }
+    }
+    #[test]
+    fn only_pending_invitations_from_my_other_devices_allow_responses() {
+        let mut s = State { version: 1, auth: Some(Auth { user: "me".into(), device: "pc".into() }), ..Default::default() };
+        let device = Device { id: "phone".into(), name: "Phone".into(), ..Default::default() };
+        let user = User { id: "me".into(), devices: HashMap::from([("phone".into(), device)]) };
+        s.users = Some(Users { discovered: HashMap::from([("me".into(), user)]) });
+        let mut t = Transfer { direction: 1, status: 3, peer: Some(Peer { user: "me".into(), device: "phone".into() }), ..Default::default() };
+        for (control, expected) in [(Control::Accept, vec!["AcceptanceRequested", "Dismiss"]), (Control::Decline, vec!["DeclineRequested"])] {
+            s.transfers.insert("invite".into(), t.clone());
+            let mut seen = vec![];
+            apply(&s, "invite".into(), control, |event, action| {
+                assert_eq!(action.id, "invite");
+                seen.push(event.to_owned());
+                Ok(())
+            })
+            .unwrap();
+            assert_eq!(seen, expected);
+        }
+        for (direction, status, user) in [(2, 3, "me"), (1, 5, "me"), (1, 3, "other"), (1, 9, "me")] {
+            t.direction = direction;
+            t.status = status;
+            t.peer.as_mut().unwrap().user = user.into();
+            s.transfers.insert("invite".into(), t.clone());
+            assert!(apply(&s, "invite".into(), Control::Accept, |_, _| panic!("must not dispatch")).is_err());
+        }
+    }
     #[test]
     fn confirmed_only() {
         assert_eq!(Transfer { status: 5, progress: 100, ..Default::default() }.status(), Status::Sending(100, 0));

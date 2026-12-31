@@ -8,7 +8,7 @@ those who use Smooth: what they will notice, in plain words.
 ### New
 
 - Add Blip to the bar to send files to another of your devices. Drop them on Blip, choose a device and follow the transfer
-  in the same place. Keep Blip running and signed in.
+  in the same place. Pause, resume or cancel transfers and answer requests from your devices. Keep Blip running and signed in.
 
 ## 0.7.1
 

@@ -257,7 +257,10 @@ The Windows client follows the local DRPC protocol used by the [Raycast extensio
 This is a private interface tested with Blip 1.2.10. Smooth only decodes the device and transfer fields it needs, checks
 state version 1 and restricts destinations to the user's other devices. Blip must be running and signed in. The worker keeps
 the selected paths and device IDs off the command line. It starts a transfer only after a choice, asks Blip to dismiss
-its window, and watches that transfer until completion. Closing the panel leaves the transfer running. Stop requests
+its window, and watches active transfers by ID. The island long-polls for changes even while collapsed. A new
+snapshot after restart recovers work in progress. Finished entries disappear after five seconds. Speed and time left
+depend on the rate reported by Blip. The worker checks the account, device and invitation state again before accepting
+or declining. Closing the panel leaves the transfer running. Stop requests
 cancellation. Smooth never retries a send after a timeout or reports delivery based on the number of bytes alone.
 
 A download is complete when a browser gives the file its real name, after one such as `.crdownload` or `.part`. While the switch for it is on, a
