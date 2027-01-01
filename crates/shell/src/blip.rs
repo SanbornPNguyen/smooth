@@ -55,6 +55,10 @@ impl Transfer {
 #[derive(Default)]
 pub struct Feed {
     pub rows: Vec<Transfer>,
+    pub history: Vec<Transfer>,
+    pub file_index: std::collections::HashMap<String, usize>,
+    pub alert: Option<String>,
+    pub arrival: Option<String>,
     pub page: usize,
     pub last: u64,
     pub busy: bool,
@@ -65,17 +69,21 @@ pub struct Feed {
 impl Feed {
     // A small file can finish between snapshots. The first snapshot also contains the entire history.
     pub fn incoming_windows(&mut self, rows: &[Row], visible: bool) -> Vec<String> {
+        self.arrival = None;
         let mut dismiss = Vec::new();
         let mut current = std::collections::HashMap::new();
         for row in rows.iter().filter(|r| r.incoming) {
             let previous = self.incoming.as_ref().and_then(|m| m.get(&row.id));
             let fresh = self.incoming.is_some() && previous.is_none();
+            if fresh && visible && !matches!(row.status, Status::Cancelled | Status::Failed) {
+                self.arrival = Some(row.id.clone());
+            }
             if fresh && !row.active() && !self.rows.iter().any(|t| t.row.id == row.id) {
                 self.pending.push(row.id.clone());
             }
             let phase = (row.active(), row.dismissed);
             let finished = previous.is_some_and(|(active, _)| *active) && !row.active();
-            if visible && !row.dismissed && (row.active() || fresh || finished) && previous != Some(&phase) {
+            if visible && row.managed && !row.dismissed && (row.active() || fresh || finished) && previous != Some(&phase) {
                 dismiss.push(row.id.clone());
             }
             current.insert(row.id.clone(), phase);
@@ -91,6 +99,7 @@ impl Feed {
                 t.end = Some(now + Duration::from_secs(5));
             }
         }
+        self.history.clear();
         for row in rows {
             let known = self.pending.contains(&row.id);
             if known {
@@ -104,13 +113,44 @@ impl Feed {
                 }
             } else if row.active() || known {
                 self.rows.push(Transfer { row, end, shown: 0. });
+            } else {
+                self.history.push(Transfer { row, end: None, shown: 1. });
             }
         }
-        self.rows.sort_by_key(|t| (!t.row.invite, !t.row.active()));
+        self.rows.sort_by_key(|t| (!t.row.invite, !t.row.active(), std::cmp::Reverse(t.row.updated)));
+        self.sort_history();
+    }
+    fn sort_history(&mut self) {
+        self.history.sort_by(|a, b| b.row.updated.cmp(&a.row.updated).then_with(|| a.row.id.cmp(&b.row.id)));
+    }
+    pub fn all(&self) -> impl Iterator<Item = &Transfer> {
+        self.rows.iter().chain(&self.history)
+    }
+    pub fn cards(&self) -> impl Iterator<Item = &Transfer> {
+        let popup = self.popup();
+        popup.into_iter().chain(self.all().skip(self.page * 3).take(if popup.is_some() { 0 } else { 3 }))
+    }
+    pub fn count(&self) -> usize {
+        self.rows.len() + self.history.len()
+    }
+    pub fn popup(&self) -> Option<&Transfer> {
+        let id = self.alert.as_ref()?;
+        self.all().find(|t| &t.row.id == id)
     }
     pub fn frame(&mut self, now: Instant) -> bool {
-        self.rows.retain(|t| t.end.is_none_or(|e| e > now));
-        self.page = self.page.min(self.rows.len().saturating_sub(1) / 3);
+        let before = self.history.len();
+        let mut i = 0;
+        while i < self.rows.len() {
+            if self.rows[i].end.is_some_and(|e| e <= now) {
+                self.history.push(self.rows.remove(i));
+            } else {
+                i += 1;
+            }
+        }
+        if self.history.len() != before {
+            self.sort_history();
+        }
+        self.page = self.page.min(self.count().saturating_sub(1) / 3);
         let mut moving = false;
         for t in &mut self.rows {
             let delta = t.fraction() - t.shown;
@@ -162,7 +202,7 @@ pub fn run(files: Vec<String>, id: u64, link: crate::jobs::Link, rx: std::sync::
 mod tests {
     use super::*;
     fn row(id: &str, status: Status) -> Row {
-        Row { id: id.into(), name: "Phone".into(), title: "Test".into(), dismissed: false, incoming: false, invite: false, status, rate: 100 }
+        Row { paths: vec![], managed: true, updated: (0, 0), id: id.into(), name: "Phone".into(), title: "Test".into(), dismissed: false, incoming: false, invite: false, status, rate: 100 }
     }
     #[test]
     fn incoming_windows_skip_history_and_preserve_invites() {
@@ -192,6 +232,28 @@ mod tests {
         feed.merge(vec![done.clone()], Instant::now());
         assert_eq!(feed.rows[0].label(), "Received");
         assert!(feed.incoming_windows(&[done], true).is_empty());
+    }
+    #[test]
+    fn alert_survives_fast_completion_and_history_does_not_expire() {
+        let mut f = Feed::default();
+        let now = Instant::now();
+        let mut old = row("old", Status::Sent);
+        old.incoming = true;
+        f.incoming_windows(std::slice::from_ref(&old), true);
+        assert!(f.arrival.is_none());
+        let mut new = row("new", Status::Sent);
+        new.incoming = true;
+        new.updated = (42, 0);
+        let rows = vec![old, new];
+        f.incoming_windows(&rows, true);
+        f.alert = f.arrival.take();
+        f.merge(rows.clone(), now);
+        f.frame(now + Duration::from_secs(6));
+        assert!(f.rows.is_empty());
+        assert_eq!(f.popup().unwrap().row.id, "new");
+        assert_eq!(f.all().map(|t| t.row.id.as_str()).collect::<Vec<_>>(), ["new", "old"]);
+        f.incoming_windows(&rows, true);
+        assert!(f.arrival.is_none());
     }
     #[test]
     fn independent_transfers_expire_without_replaying_history() {

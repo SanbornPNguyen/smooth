@@ -162,6 +162,13 @@ fn blip_drop_target(ui: &mut Ui, r: Rect) {
     ui.spot(r, &text, 14.0, Act::BlipDrop);
 }
 
+fn card_height(files: usize) -> f32 {
+    match files {
+        0 => 78.,
+        1 => 112.,
+        _ => 146.,
+    }
+}
 pub fn blip_panel(ui: &mut Ui) {
     if let Some(p) = &ui.st.blip_picker {
         let mut a = ui.p.area().inset(PAD, PAD);
@@ -196,27 +203,64 @@ pub fn blip_panel(ui: &mut Ui) {
         let mut a = ui.p.area().inset(PAD, PAD);
         let mut h = a.cut_top(34.);
         ui.icon_button(h.cut_right(32.), g::CLOSE, tr("Dismiss"), Act::Close);
-        ui.p.icon(g::PHONE, h.cut_left(30.), 18., ui.c.accent);
-        h.cut_left(6.);
-        ui.text("Blip", h, 18., 600, ui.c.text);
-        a.cut_top(12.);
         use smooth_platform::blip::{Control, Status};
         let feed = &ui.st.feed;
-        if feed.rows.len() > 3 {
-            ui.icon_button(h.cut_right(32.), g::RIGHT, "Next transfers", Act::BlipNext);
+        let popup = feed.popup();
+        ui.p.icon(if popup.is_some() { g::DOWNLOAD } else { g::PHONE }, h.cut_left(30.), 18., ui.c.accent);
+        h.cut_left(6.);
+        if popup.is_some() {
+            ui.button(h.cut_right(94.), None, "View all", Kind::Quiet, Act::BlipHistory);
+        } else if feed.count() > 3 {
+            let pages = feed.count().div_ceil(3);
+            let right = h.cut_right(32.);
+            if feed.page + 1 < pages {
+                ui.icon_button(right, g::RIGHT, "Next transfers", Act::BlipNext);
+            }
+            ui.center(&format!("{} / {}", feed.page + 1, pages), h.cut_right(66.), 13., 500, ui.c.dim);
+            let left = h.cut_right(32.);
+            if feed.page > 0 {
+                ui.icon_button(left, g::LEFT, "Previous transfers", Act::BlipPrevious);
+            }
         }
+        ui.text(if popup.is_some() { "Incoming transfer" } else { "Blip transfers" }, h, 17., 600, ui.c.text);
+        a.cut_top(12.);
         if let Some(msg) = feed.error {
             ui.text(msg, a.cut_top(26.), 13., 600, ui.c.bad);
         }
-        if feed.rows.is_empty() && feed.error.is_none() {
-            ui.text(if feed.pending.is_empty() { "Drop files on the Blip pill" } else { "Preparing transfer…" }, a, 14., 400, ui.c.dim);
+        if popup.is_none() {
+            let hint = a.cut_top(36.);
+            ui.text(if feed.pending.is_empty() { "Drop files on the Blip pill" } else { "Preparing transfer…" }, hint, 14., 400, ui.c.dim);
+            ui.spot(hint, "Drop files on the Blip pill", 10., Act::BlipDrop);
         }
-        for t in feed.rows.iter().skip(feed.page * 3).take(3) {
-            let mut r = a.cut_top(78.).inset(0., 3.);
+        for t in feed.cards() {
+            let paths = &t.row.paths;
+            let mut r = a.cut_top(card_height(paths.len())).inset(0., 3.);
             ui.card(r);
             r = r.inset(10., 6.);
+            let mut name = t.row.title.as_str();
+            if !paths.is_empty() {
+                let i = feed.file_index.get(&t.row.id).copied().unwrap_or(0).min(paths.len() - 1);
+                let p = &paths[i];
+                let mut buttons = r.cut_bottom(32.);
+                for (label, width, act) in [
+                    ("Open", 68., Act::Url(p.clone())),
+                    ("Copy", 68., Act::BlipCopy(vec![p.clone()])),
+                    ("Show in folder", 124., Act::Reveal(p.clone())),
+                    ("Copy path", buttons.w - 260., Act::Copy(p.clone())),
+                ] {
+                    ui.button(buttons.cut_left(width).inset(2., 1.), None, label, Kind::Normal, act);
+                }
+                if paths.len() > 1 {
+                    name = std::path::Path::new(p).file_name().and_then(|n| n.to_str()).unwrap_or(p);
+                    let mut group = r.cut_bottom(34.);
+                    ui.icon_button(group.cut_left(32.), g::LEFT, "Previous file", Act::BlipFile(t.row.id.clone(), (i + paths.len() - 1) % paths.len()));
+                    ui.center(&format!("{} / {}", i + 1, paths.len()), group.cut_left(86.), 13., 500, ui.c.dim);
+                    ui.icon_button(group.cut_left(32.), g::RIGHT, "Next file", Act::BlipFile(t.row.id.clone(), (i + 1) % paths.len()));
+                    ui.button(group.cut_right(108.), None, "Copy all files", Kind::Quiet, Act::BlipCopy(paths.clone()));
+                }
+            }
             let action = |c| Act::BlipControl(t.row.id.clone(), c);
-            if feed.error.is_none() && t.row.active() {
+            if feed.error.is_none() && t.row.managed && t.row.active() {
                 if t.row.invite {
                     ui.icon_button(r.cut_right(34.).center(32., 32.), g::CLOSE, "Decline", action(Control::Decline));
                     ui.icon_button(r.cut_right(34.).center(32., 32.), g::CHECK, "Accept", action(Control::Accept));
@@ -232,7 +276,7 @@ pub fn blip_panel(ui: &mut Ui) {
             let mut title = r.cut_top(24.);
             ui.p.icon(if t.row.incoming { g::DOWNLOAD } else { g::UP }, title.cut_left(20.), 12., ui.c.dim);
             title.cut_left(4.);
-            ui.text(&t.row.title, title, 14., 600, ui.c.text);
+            ui.text(name, title, 14., 600, ui.c.text);
             ui.text(&t.detail(), r.cut_top(25.), 12.5, 500, ui.c.accent);
             if matches!(t.row.status, Status::Sending(..)) {
                 let b = r.cut_bottom(4.);
@@ -246,7 +290,8 @@ pub fn blip_size(st: &State) -> (f32, f32) {
     if let Some(p) = &st.blip_picker {
         return (356., 94. + 52. * p.names.len().clamp(1, 5) as f32);
     }
-    (408., 82. + if st.feed.rows.is_empty() { 36. } else { 78. * st.feed.rows.len().min(3) as f32 } + if st.feed.error.is_some() { 26. } else { 0. })
+    let height = st.feed.cards().map(|t| card_height(t.row.paths.len())).sum::<f32>();
+    (408., 82. + height + if st.feed.popup().is_some() { 0. } else { 36. } + if st.feed.error.is_some() { 26. } else { 0. })
 }
 pub fn draw(ui: &mut Ui) {
     let st = ui.st;
@@ -866,12 +911,57 @@ mod tests {
         assert_eq!(out.spots.iter().filter_map(|s| if let Act::BlipChoose(i) = s.act { Some(i) } else { None }).collect::<Vec<_>>(), [5, 6]);
     }
     #[test]
+    fn blip_cards_act_on_the_selected_file() {
+        use smooth_platform::blip::{Row, Status};
+        let easel = Easel::new();
+        let (ctx, mut st) = (screen(1080.), state());
+        let p = String::from(r"C:\Downloads\Photo (2).jpg");
+        let files = vec![String::from(r"C:\Downloads\Other.jpg"), p.clone()];
+        st.feed.merge(
+            vec![Row {
+                paths: files.clone(),
+                managed: true,
+                updated: (0, 0),
+                id: "one".into(),
+                title: "Photos".into(),
+                name: "Device".into(),
+                dismissed: false,
+                incoming: true,
+                invite: false,
+                status: Status::Sent,
+                rate: 0,
+            }],
+            std::time::Instant::now(),
+        );
+        st.feed.file_index.insert("one".into(), 1);
+        let out = easel.draw(&st, ctx, blip_size(&st), blip_panel);
+        let mut acts = out.spots.iter().map(|s| &s.act);
+        assert!(acts.clone().any(|a| matches!(a,Act::Url(path) if path==&p)));
+        assert!(acts.clone().any(|a| matches!(a,Act::Reveal(path) if path==&p)));
+        assert!(acts.clone().any(|a| matches!(a,Act::Copy(path) if path==&p)));
+        assert!(acts.clone().any(|a| matches!(a,Act::BlipCopy(v) if v==std::slice::from_ref(&p))));
+        assert!(acts.clone().any(|a| matches!(a,Act::BlipCopy(v) if v==&files)));
+        assert!(acts.any(|a| matches!(a,Act::BlipFile(id,0) if id=="one")));
+    }
+    #[test]
     fn incoming_blip_has_only_explicit_accept_and_decline() {
         use smooth_platform::blip::{Control, Row, Status};
         let easel = Easel::new();
         let (ctx, mut st) = (screen(1080.), state());
         st.feed.merge(
-            vec![Row { id: "one".into(), title: "A".into(), name: "Device".into(), dismissed: false, incoming: true, invite: true, status: Status::Waiting, rate: 0 }],
+            vec![Row {
+                paths: vec![],
+                managed: true,
+                updated: (0, 0),
+                id: "one".into(),
+                title: "A".into(),
+                name: "Device".into(),
+                dismissed: false,
+                incoming: true,
+                invite: true,
+                status: Status::Waiting,
+                rate: 0,
+            }],
             std::time::Instant::now(),
         );
         let out = easel.draw(&st, ctx, blip_size(&st), blip_panel);

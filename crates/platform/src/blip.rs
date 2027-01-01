@@ -44,6 +44,8 @@ struct Users {
 }
 #[derive(Clone, PartialEq, Message)]
 struct User {
+    #[prost(string, tag = "2")]
+    name: String,
     #[prost(string, tag = "8")]
     id: String,
     #[prost(map = "string, message", tag = "7")]
@@ -71,7 +73,18 @@ struct Stats {
     kbps: f64,
 }
 #[derive(Clone, PartialEq, Message)]
+struct Timestamp {
+    #[prost(int64, tag = "1")]
+    seconds: i64,
+    #[prost(int32, tag = "2")]
+    nanos: i32,
+}
+#[derive(Clone, PartialEq, Message)]
 struct Transfer {
+    #[prost(string, tag = "501")]
+    destination: String,
+    #[prost(message, optional, tag = "1300")]
+    updated: Option<Timestamp>,
     #[prost(bool, tag = "1000")]
     dismissed: bool,
     #[prost(message, optional, tag = "200")]
@@ -98,6 +111,8 @@ struct Failure {
 }
 #[derive(Clone, PartialEq, Message)]
 struct Archive {
+    #[prost(map = "string, string", tag = "2")]
+    locations: HashMap<String, String>,
     #[prost(map = "string, message", tag = "1")]
     items: HashMap<String, Item>,
 }
@@ -257,6 +272,9 @@ pub enum Control {
 }
 #[derive(Clone, Debug, PartialEq)]
 pub struct Row {
+    pub paths: Vec<String>,
+    pub managed: bool,
+    pub updated: (i64, i32),
     pub id: String,
     pub name: String,
     pub title: String,
@@ -271,6 +289,9 @@ impl Row {
         matches!(self.status, Status::Waiting | Status::Paused | Status::Sending(..))
     }
     pub fn allows(&self, c: Control) -> bool {
+        if !self.managed {
+            return false;
+        }
         match c {
             Control::Accept | Control::Decline => self.invite,
             Control::Cancel => self.active() && !self.invite,
@@ -279,17 +300,38 @@ impl Row {
         }
     }
 }
+fn local_path(destination: &str, location: &str) -> Option<String> {
+    use std::path::{Component, Path, Prefix};
+    let path = if let Some(name) = location.strip_prefix("downloads://") {
+        if name.contains(['/', '\\', ':']) || !matches!(Path::new(name).components().next(), Some(Component::Normal(_))) {
+            return None;
+        }
+        Path::new(destination).join(name)
+    } else {
+        Path::new(location).to_owned()
+    };
+    if !path.is_absolute()
+        || !matches!(path.components().next(),Some(Component::Prefix(prefix)) if matches!(prefix.kind(),Prefix::Disk(_)))
+        || path.components().any(|c| matches!(c, Component::ParentDir))
+    {
+        return None;
+    }
+    Some(path.to_str()?.to_owned())
+}
 fn rows(s: &State) -> Vec<Row> {
     let Some(auth) = &s.auth else { return vec![] };
-    let Some(me) = s.users.as_ref().and_then(|u| u.discovered.values().find(|u| u.id == auth.user)) else { return vec![] };
+    let users = s.users.as_ref().map(|u| &u.discovered);
     s.transfers
         .iter()
         .filter_map(|(id, t)| {
             let peer = t.peer.as_ref()?;
-            if peer.user != auth.user || peer.device == auth.device || !matches!(t.direction, 1 | 2) || !(2..=9).contains(&t.status) {
+            if !matches!(t.direction, 1 | 2) || !(2..=9).contains(&t.status) {
                 return None;
             }
-            let d = me.devices.values().find(|d| d.id == peer.device && !d.own)?;
+            let user = users.and_then(|u| u.get(&peer.user).or_else(|| u.values().find(|v| v.id == peer.user)));
+            let device = user.and_then(|u| u.devices.values().find(|d| d.id == peer.device && !d.own));
+            let managed = peer.user == auth.user && peer.device != auth.device && device.is_some();
+            let name = if peer.user == auth.user { device.map(|d| d.name.as_str()).unwrap_or("Device") } else { user.map(|u| u.name.as_str()).filter(|n| !n.is_empty()).unwrap_or("Contact") };
             let incoming = t.direction == 1;
             let items = t.archive.as_ref().map(|a| &a.items);
             let title = match items {
@@ -297,10 +339,21 @@ fn rows(s: &State) -> Vec<Row> {
                 Some(m) if !m.is_empty() => format!("{} items", m.len()),
                 _ => "Files".into(),
             };
+            let mut paths = Vec::new();
+            if !incoming || t.status == 8 {
+                if let Some(a) = &t.archive {
+                    paths.extend(a.locations.values().filter_map(|s| local_path(&t.destination, s)));
+                    paths.sort();
+                    paths.dedup();
+                }
+            }
             Some(Row {
+                paths,
+                updated: t.updated.as_ref().map_or((0, 0), |v| (v.seconds, v.nanos)),
                 id: id.clone(),
                 title,
-                name: d.name.clone(),
+                managed,
+                name: name.to_owned(),
                 incoming,
                 dismissed: t.dismissed,
                 invite: incoming && matches!(t.status, 2 | 3),
@@ -367,7 +420,7 @@ mod tests {
     fn only_pending_invitations_from_my_other_devices_allow_responses() {
         let mut s = State { version: 1, auth: Some(Auth { user: "me".into(), device: "pc".into() }), ..Default::default() };
         let device = Device { id: "phone".into(), name: "Phone".into(), ..Default::default() };
-        let user = User { id: "me".into(), devices: HashMap::from([("phone".into(), device)]) };
+        let user = User { name: String::new(), id: "me".into(), devices: HashMap::from([("phone".into(), device)]) };
         s.users = Some(Users { discovered: HashMap::from([("me".into(), user)]) });
         let mut t = Transfer { direction: 1, status: 3, peer: Some(Peer { user: "me".into(), device: "phone".into() }), ..Default::default() };
         for (control, expected) in [(Control::Accept, vec!["AcceptanceRequested", "Dismiss"]), (Control::Decline, vec!["DeclineRequested"])] {
@@ -390,6 +443,13 @@ mod tests {
         }
     }
     #[test]
+    fn downloads_keep_the_actual_name_and_reject_nonlocal_paths() {
+        assert_eq!(local_path(r"C:\Downloads", "downloads://Photo (2).jpg").as_deref(), Some(r"C:\Downloads\Photo (2).jpg"));
+        for bad in ["downloads://../file", "downloads://D:other", "downloads://", "https://example.org", r"\\server\file"] {
+            assert!(local_path(r"C:\Downloads", bad).is_none());
+        }
+    }
+    #[test]
     fn confirmed_only() {
         assert_eq!(Transfer { status: 5, progress: 100, ..Default::default() }.status(), Status::Sending(100, 0));
         assert_eq!(Transfer { status: 8, ..Default::default() }.status(), Status::Sent);
@@ -397,7 +457,7 @@ mod tests {
     #[test]
     fn progress_and_cancellation_come_from_the_engine() {
         let file = Item { file: Some(Size { bytes: 1024 }), folder: None };
-        let mut t = Transfer { status: 5, progress: 512, archive: Some(Archive { items: HashMap::from([("sample".into(), file)]) }), ..Default::default() };
+        let mut t = Transfer { status: 5, progress: 512, archive: Some(Archive { locations: Default::default(), items: HashMap::from([("sample".into(), file)]) }), ..Default::default() };
         assert_eq!(t.status(), Status::Sending(512, 1024));
         t.status = 9;
         assert_eq!(t.status(), Status::Cancelled);

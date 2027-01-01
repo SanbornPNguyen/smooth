@@ -37,7 +37,8 @@ notification, a volume change, a microphone or camera in use, a login code to co
 - player with seeking, a volume of its own and, if you switch them on, the words of the song; timer, stopwatch and focus mode;
 - stash: the last things you copied, and files you dropped on the pill, ready to be dragged out again into any program. With Blip
   running and signed in, add the Blip island to the bar and drop files on it to send to another of your devices.
-  Track several transfers, pause or cancel a send and answer incoming requests from your other devices. This uses an unofficial local interface tested with Blip 1.2.10;
+  Open Blip’s panel to review transfers, copy a file or show it in its folder. You can pause or cancel a send and answer
+  incoming requests from your other devices. This uses an unofficial local interface tested with Blip 1.2.10;
 - to-do list, notifications, calendar. “Dentist at 3 pm tomorrow” is enough to add an event. The pill can remind you a few
   minutes before one, and when it is a video call, a click joins it. The days of a second calendar can stand below those of the
   month: the Persian, Islamic or Hebrew one, or the lunar one of China, Vietnam or Korea. The first three can also count the months.

@@ -2248,7 +2248,7 @@ impl App {
         if files && matches!(on, Some(Act::Url(to)) if to == crate::views::bar::BIN) {
             return Some(Goal::Bin);
         }
-        if files && (slot == Slot::Bar(Island::Blip) || self.st.blip_offered && matches!(on, Some(Act::BlipDrop))) {
+        if files && (slot == Slot::Bar(Island::Blip) || (slot == Slot::Pop && self.panel() == Some(&What::Widget(Island::Blip))) || self.st.blip_offered && matches!(on, Some(Act::BlipDrop))) {
             return Some(Goal::Blip);
         }
         if load == Load::Programs && slot == Slot::Bar(Island::Apps) && !self.st.cfg.bar.locked {

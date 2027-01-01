@@ -147,8 +147,29 @@ impl App {
                 let link = self.link.clone();
                 util::thread("blip command", move || crate::blip::command(link, id, c));
             }
+            Act::BlipHistory => {
+                self.open(What::Widget(Island::Blip), Some(at.monitor), None);
+            }
+            Act::BlipFile(id, index) => {
+                self.cancel(Tick::BlipHide);
+                self.soft = false;
+                self.st.feed.file_index.insert(id, index);
+                self.dirty |= topic::VIEW;
+            }
+            Act::BlipCopy(paths) => {
+                if !paths.is_empty() && paths.iter().all(|p| std::path::Path::new(p).exists()) && (self.run.hands_off || clipboard::write(self.link_host(), &clipboard::Clip::Files(paths))) {
+                    self.close(true);
+                    self.say(tr("Copied"), "Blip");
+                } else {
+                    self.say(tr("That did not work"), "Blip");
+                }
+            }
+            Act::BlipPrevious => {
+                self.st.feed.page = self.st.feed.page.saturating_sub(1);
+                self.dirty |= topic::VIEW;
+            }
             Act::BlipNext => {
-                self.st.feed.page = (self.st.feed.page + 1) % self.st.feed.rows.len().div_ceil(3).max(1);
+                self.st.feed.page = (self.st.feed.page + 1).min(self.st.feed.count().saturating_sub(1) / 3);
                 self.dirty |= topic::VIEW;
             }
             Act::BlipChoose(i) => {

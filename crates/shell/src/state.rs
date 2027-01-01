@@ -289,7 +289,11 @@ pub enum Act {
     EmptyRecycleBin,
     BlipDrop,
     BlipControl(String, smooth_platform::blip::Control),
+    BlipCopy(Vec<String>),
+    BlipFile(String, usize),
     BlipNext,
+    BlipPrevious,
+    BlipHistory,
     BlipChoose(usize),
     BlipPage(usize),
     /// Say nothing more about that app, or only not when it flashes; or do it again.

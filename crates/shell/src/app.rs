@@ -59,6 +59,7 @@ fn measure_every(on_bar: bool, opened: bool, game: bool, looks: u32) -> Option<u
 pub enum Tick {
     BlipRead,
     BlipFrame,
+    BlipHide,
     Minute,
     Second,
     /// The next second on the clock of the bar.
@@ -906,15 +907,18 @@ impl App {
                     util::thread("blip state", move || link.send(Msg::BlipSnapshot(os::blip::snapshot(last))));
                 }
             }
+            Tick::BlipHide => {
+                if self.st.feed.alert.take().is_some() && self.panel() == Some(&What::Widget(Island::Blip)) {
+                    self.close(false);
+                }
+            }
             Tick::BlipFrame => {
                 let now = Instant::now();
-                let was_visible = !self.st.feed.rows.is_empty();
+
                 if self.st.feed.frame(now) {
                     self.later(Tick::BlipFrame, 32);
                 } else if let Some(end) = self.st.feed.rows.iter().filter_map(|t| t.end).min() {
                     self.at(Tick::BlipFrame, end);
-                } else if was_visible && self.st.feed.rows.is_empty() && self.st.feed.pending.is_empty() && self.st.blip_picker.is_none() && self.panel() == Some(&What::Widget(Island::Blip)) {
-                    self.close(false);
                 }
                 self.dirty |= topic::VIEW;
             }
@@ -1050,7 +1054,7 @@ impl App {
                 }
             }
             Tick::Unhover => {
-                if self.soft {
+                if self.soft && self.st.feed.alert.is_none() {
                     self.close(false);
                 }
             }
@@ -1803,7 +1807,21 @@ impl App {
                                 }
                             });
                         }
+                        let arrival = f.arrival.take();
                         self.later(Tick::BlipFrame, 0);
+                        if let Some(key) = arrival {
+                            if self.panel().is_none() || self.st.feed.alert.is_some() {
+                                let here = self.here();
+                                let place = self.screens.iter().filter(|s| s.side == Side::Here).filter_map(|s| Some((s.m.id, s.island(Island::Blip)?))).max_by_key(|(m, _)| *m == here);
+                                if let Some((monitor, from)) = place {
+                                    self.open_soft(What::Widget(Island::Blip), monitor, from);
+                                    self.st.feed.alert = Some(key);
+                                    self.later(Tick::BlipHide, 6500);
+                                }
+                            } else if self.panel() == Some(&What::Widget(Island::Blip)) {
+                                self.st.feed.page = 0;
+                            }
+                        }
                     }
                     Err(e) if matches!(e.kind(), std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock) && f.last != 0 => {
                         f.last = 0;
@@ -1812,6 +1830,8 @@ impl App {
                         f.last = 0;
                         if matches!(e.kind(), std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::InvalidData) {
                             f.rows.clear();
+                            f.history.clear();
+                            f.alert = None;
                             f.pending.clear();
                         }
                         f.error = Some(crate::blip::problem(e));
@@ -2755,6 +2775,8 @@ impl App {
     /// Open a panel. `from`: what it belongs to; found out when not given.
     pub fn open(&mut self, what: What, monitor: Option<isize>, from: Option<Rect>) {
         self.st.blip_picker = None;
+        self.st.feed.alert = None;
+        self.st.feed.page = 0;
         if matches!(self.grab, crate::input::Grab::Start { .. }) {
             win::capture(None);
             self.let_go();
@@ -2833,6 +2855,7 @@ impl App {
     }
     /// Open by pointing: no keyboard, and it leaves with the pointer.
     pub fn open_soft(&mut self, what: What, monitor: isize, from: Rect) {
+        self.st.feed.alert = None;
         self.shown.panel = Some(Panel { what, monitor, from });
         self.shown.tip = None;
         self.soft = true;
@@ -2934,6 +2957,8 @@ impl App {
     /// Close what is open. `back`: return the keyboard to whoever had it.
     pub fn close(&mut self, back: bool) {
         self.st.blip_picker = None;
+        self.st.feed.alert = None;
+        self.st.feed.page = 0;
         self.end_peek();
         if matches!(self.grab, crate::input::Grab::Start { .. }) {
             win::capture(None);
