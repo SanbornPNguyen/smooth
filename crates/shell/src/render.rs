@@ -205,18 +205,30 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
                 What::Home
             }
         }
-        "blip-transfers" | "blip-arrival" => {
+        "blip-transfers" | "blip-arrival" | "blip-history" => {
             use smooth_platform::blip::{Row, Status};
-            let rows = [("Photo.jpg", true, Status::Waiting), ("Project.zip", false, Status::Sending(40000000, 100000000)), ("Documents", false, Status::Paused)]
+            let history = name == "blip-history";
+            let samples = if history {
+                [("Beach.jpg", false, Status::Sent), ("Notes.pdf", false, Status::Sent), ("Photos", false, Status::Sent)]
+            } else {
+                [("Photo.jpg", true, Status::Waiting), ("Project.zip", false, Status::Sending(40000000, 100000000)), ("Documents", false, Status::Paused)]
+            };
+            let rows = samples
                 .into_iter()
                 .map(|(title, invite, status)| Row {
-                    paths: vec![],
+                    paths: if !history {
+                        vec![]
+                    } else if title == "Photos" {
+                        vec!["Sunrise.jpg".into(), "Sunset.jpg".into()]
+                    } else {
+                        vec![title.into()]
+                    },
                     managed: true,
                     updated: (0, 0),
                     id: title.into(),
                     title: title.into(),
                     dismissed: false,
-                    incoming: invite,
+                    incoming: invite || history,
                     invite,
                     name: "iPhone".into(),
                     status,
