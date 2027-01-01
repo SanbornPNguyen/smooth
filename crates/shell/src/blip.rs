@@ -1,5 +1,6 @@
 use crate::jobs::Msg;
 use smooth_platform::blip::{self, Control, Row, Status};
+use smooth_platform::clipboard::Clip;
 use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 
@@ -54,6 +55,7 @@ impl Transfer {
 }
 #[derive(Default)]
 pub struct Feed {
+    pub pasted: std::collections::HashMap<String, std::path::PathBuf>,
     pub rows: Vec<Transfer>,
     pub history: Vec<Transfer>,
     pub file_index: std::collections::HashMap<String, usize>,
@@ -67,6 +69,14 @@ pub struct Feed {
     incoming: Option<std::collections::HashMap<String, (bool, bool)>>,
 }
 impl Feed {
+    pub fn cleanup(&mut self, id: &str) {
+        if let Some(path) = self.pasted.remove(id) {
+            let _ = std::fs::remove_file(&path);
+            if let Some(dir) = path.parent() {
+                let _ = std::fs::remove_dir(dir);
+            }
+        }
+    }
     // A small file can finish between snapshots. The first snapshot also contains the entire history.
     pub fn incoming_windows(&mut self, rows: &[Row], visible: bool) -> Vec<String> {
         self.arrival = None;
@@ -101,6 +111,9 @@ impl Feed {
         }
         self.history.clear();
         for row in rows {
+            if !row.active() {
+                self.cleanup(&row.id);
+            }
             let known = self.pending.contains(&row.id);
             if known {
                 self.pending.retain(|id| id != &row.id);
@@ -177,7 +190,37 @@ pub fn command(link: crate::jobs::Link, id: String, c: Control) {
         link.send(Msg::NotOpened("Blip".into()))
     }
 }
-pub fn run(files: Vec<String>, id: u64, link: crate::jobs::Link, rx: std::sync::mpsc::Receiver<usize>) {
+pub fn title(c: &Clip) -> String {
+    match c {
+        Clip::Files(files) if files.len() == 1 => std::path::Path::new(&files[0]).file_name().unwrap_or_default().to_string_lossy().into_owned(),
+        Clip::Files(files) => format!("{} items", files.len()),
+        Clip::Text(_) => "Clipboard.txt".into(),
+        _ => "Clipboard.png".into(),
+    }
+}
+// Materialize only after a recipient is chosen. Blip reads the source asynchronously.
+fn source(c: Clip, key: &str) -> Option<(Vec<String>, Option<std::path::PathBuf>)> {
+    let name = title(&c);
+    let bytes = match c {
+        Clip::Files(files) => return (!files.is_empty()).then_some((files, None)),
+        Clip::Text(t) => t.into_bytes(),
+        Clip::Image(p) => smooth_platform::image::png(&p).ok()?,
+        Clip::Png(b) => b,
+    };
+    if bytes.is_empty() {
+        return None;
+    }
+    let dir = std::env::temp_dir().join(format!("Smooth-Blip-{key}"));
+    std::fs::create_dir(&dir).ok()?;
+    let p = dir.join(name);
+    if std::fs::write(&p, bytes).is_err() {
+        let _ = std::fs::remove_file(&p);
+        let _ = std::fs::remove_dir(dir);
+        return None;
+    }
+    Some((vec![p.to_string_lossy().into_owned()], Some(p)))
+}
+pub fn run(clip: Clip, id: u64, link: crate::jobs::Link, rx: std::sync::mpsc::Receiver<usize>) {
     let list = match blip::devices() {
         Ok(v) => v,
         Err(e) => {
@@ -192,7 +235,11 @@ pub fn run(files: Vec<String>, id: u64, link: crate::jobs::Link, rx: std::sync::
         return;
     };
     let key = format!("{guid:?}");
-    link.send(Msg::BlipStarted(key.clone()));
+    let Some((files, path)) = source(clip, &key) else {
+        link.send(Msg::NotOpened("Blip".into()));
+        return;
+    };
+    link.send(Msg::BlipStarted(key.clone(), path));
     if blip::send(d, files, key.clone()).is_err() {
         link.send(Msg::BlipFailed(key));
     }
@@ -203,6 +250,22 @@ mod tests {
     use super::*;
     fn row(id: &str, status: Status) -> Row {
         Row { paths: vec![], managed: true, updated: (0, 0), id: id.into(), name: "Phone".into(), title: "Test".into(), dismissed: false, incoming: false, invite: false, status, rate: 100 }
+    }
+    #[test]
+    fn paste_uses_original_files_and_cleans_up_generated_sources() {
+        let files = vec!["first".into(), "second".into()];
+        assert_eq!(source(Clip::Files(files.clone()), "unused"), Some((files, None)));
+        for (clip, expected) in [(Clip::Text("hello".into()), b"hello".to_vec()), (Clip::Png(vec![1, 2]), vec![1, 2])] {
+            let key = format!("{:?}", windows::core::GUID::new().unwrap());
+            let (_, path) = source(clip, &key).unwrap();
+            let p = path.unwrap();
+            let mut feed = Feed::default();
+            feed.pasted.insert(key.clone(), p.clone());
+            feed.merge(vec![row(&key, Status::Paused)], Instant::now());
+            assert_eq!(std::fs::read(&p).unwrap(), expected);
+            feed.merge(vec![row(&key, Status::Sent)], Instant::now());
+            assert!(!p.exists());
+        }
     }
     #[test]
     fn incoming_windows_skip_history_and_preserve_invites() {

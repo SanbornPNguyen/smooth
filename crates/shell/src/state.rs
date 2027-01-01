@@ -294,6 +294,7 @@ pub enum Act {
     BlipNext,
     BlipPrevious,
     BlipHistory,
+    BlipPaste,
     BlipChoose(usize),
     BlipPage(usize),
     /// Say nothing more about that app, or only not when it flashes; or do it again.

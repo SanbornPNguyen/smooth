@@ -1776,12 +1776,16 @@ impl App {
                     }
                 }
             }
-            Msg::BlipStarted(id) => {
+            Msg::BlipStarted(id, path) => {
+                if let Some(p) = path {
+                    st.feed.pasted.insert(id.clone(), p);
+                }
                 st.feed.pending.push(id);
                 self.later(Tick::BlipRead, 0);
                 self.dirty |= topic::VIEW;
             }
             Msg::BlipFailed(id) => {
+                st.feed.cleanup(&id);
                 st.feed.pending.retain(|k| *k != id);
                 self.say("Blip", "Check transfer history before retrying");
                 self.dirty |= topic::VIEW;

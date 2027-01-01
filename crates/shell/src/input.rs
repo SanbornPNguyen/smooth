@@ -1450,6 +1450,10 @@ impl App {
         let searching = self.panel() == Some(&What::Start) && !self.st.draft(Field::Search).trim().is_empty();
         match k {
             VK_LEFT | VK_RIGHT | VK_UP | VK_DOWN if ctrl && !menu && self.move_tile(k) => return,
+            VK_V if ctrl && !menu && self.panel() == Some(&What::Widget(Island::Blip)) && self.st.blip_picker.is_none() && !self.soft => {
+                self.key_used = true;
+                return self.paste_blip();
+            }
             VK_ESCAPE if menu => return self.leave_menu(),
             VK_ESCAPE if self.st.start_folder.is_some() => {
                 if self.st.field == Some(Field::FolderName) {
@@ -2270,15 +2274,24 @@ impl App {
             }
         });
     }
-    fn blip(&mut self, files: Vec<String>) {
+    pub fn paste_blip(&mut self) {
+        if self.run.hands_off {
+            return;
+        }
+        match clipboard::paste(self.link_host()) {
+            Some(clip) => self.blip(clip),
+            None => self.say("Blip", "Nothing available to paste"),
+        }
+    }
+    fn blip(&mut self, clip: clipboard::Clip) {
         self.open(What::Widget(Island::Blip), None, None);
         let (reply, rx) = std::sync::mpsc::channel();
         self.st.blip_id += 1;
         let id = self.st.blip_id;
-        let title = if files.len() > 1 { format!("{} items", files.len()) } else { std::path::Path::new(&files[0]).file_name().unwrap_or_default().to_string_lossy().into_owned() };
+        let title = crate::blip::title(&clip);
         self.st.blip_picker = Some(crate::blip::Picker { title, loading: true, names: vec![], page: 0, reply });
         let link = self.link.clone();
-        util::thread("blip", move || crate::blip::run(files, id, link, rx));
+        util::thread("blip", move || crate::blip::run(clip, id, link, rx));
     }
     pub fn dropped(&mut self, h: isize, load: Load, at: (i32, i32), files: Vec<String>, pictures: Vec<Vec<u8>>, text: Option<String>) {
         use smooth_core::stash::StashKind;
@@ -2290,7 +2303,7 @@ impl App {
         match goal.filter(|_| !files.is_empty()) {
             Some(Goal::Bin) => return self.recycle(files),
             Some(Goal::Open(id)) => return self.open_files(id, files),
-            Some(Goal::Blip) => return self.blip(files),
+            Some(Goal::Blip) => return self.blip(clipboard::Clip::Files(files)),
             Some(Goal::Pin(after)) => {
                 let link = self.link.clone();
                 util::thread("shortcuts", move || link.send(Msg::Dropped(files.iter().map(|f| apps::shortcut(f)).collect(), after)));

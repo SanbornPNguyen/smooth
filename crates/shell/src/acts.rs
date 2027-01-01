@@ -147,6 +147,7 @@ impl App {
                 let link = self.link.clone();
                 util::thread("blip command", move || crate::blip::command(link, id, c));
             }
+            Act::BlipPaste => self.paste_blip(),
             Act::BlipHistory => {
                 self.open(What::Widget(Island::Blip), Some(at.monitor), None);
             }

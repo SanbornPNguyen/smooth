@@ -228,7 +228,8 @@ pub fn blip_panel(ui: &mut Ui) {
             ui.text(msg, a.cut_top(26.), 13., 600, ui.c.bad);
         }
         if popup.is_none() {
-            let hint = a.cut_top(36.);
+            let mut hint = a.cut_top(36.);
+            ui.button(hint.cut_right(90.).inset(0., 3.), None, tr("Paste"), Kind::Normal, Act::BlipPaste);
             ui.text(if feed.pending.is_empty() { "Drop files on the Blip pill" } else { "Preparing transfer…" }, hint, 14., 400, ui.c.dim);
             ui.spot(hint, "Drop files on the Blip pill", 10., Act::BlipDrop);
         }
